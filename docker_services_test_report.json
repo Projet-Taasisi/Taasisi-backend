@@ -1,0 +1,109 @@
+{
+  "timestamp": "2025-08-19T09:55:16.061742",
+  "services": {
+    "auth-service": {
+      "service": "auth-service",
+      "port": 8001,
+      "status": "✅ Opérationnel",
+      "response_time": 83.29,
+      "endpoints": {
+        "/": "⚠️ Réponse inattendue",
+        "/docs": "✅ Documentation disponible",
+        "/health": "✅ Health check OK"
+      }
+    },
+    "school-service": {
+      "service": "school-service",
+      "port": 8002,
+      "status": "✅ Opérationnel",
+      "response_time": 120.21,
+      "endpoints": {
+        "/": "⚠️ Réponse inattendue",
+        "/docs": "✅ Documentation disponible",
+        "/health": "✅ Health check OK"
+      }
+    },
+    "communication-service": {
+      "service": "communication-service",
+      "port": 8006,
+      "status": "✅ Opérationnel",
+      "response_time": 145.03,
+      "endpoints": {
+        "/": "⚠️ Réponse inattendue",
+        "/docs": "✅ Documentation disponible",
+        "/health": "✅ Health check OK"
+      }
+    },
+    "comptabilite-service": {
+      "service": "comptabilite-service",
+      "port": 8007,
+      "status": "✅ Opérationnel",
+      "response_time": 138.08,
+      "endpoints": {
+        "/": "⚠️ Réponse inattendue",
+        "/docs": "✅ Documentation disponible",
+        "/health": "✅ Health check OK"
+      }
+    },
+    "evaluation-service": {
+      "service": "evaluation-service",
+      "port": 8004,
+      "status": "❌ Erreur: [Errno 104] Connection reset by peer",
+      "response_time": 0,
+      "endpoints": {}
+    },
+    "reporting-service": {
+      "service": "reporting-service",
+      "port": 8009,
+      "status": "✅ Opérationnel",
+      "response_time": 70.3,
+      "endpoints": {
+        "/": "⚠️ Réponse inattendue",
+        "/docs": "✅ Documentation disponible",
+        "/health": "✅ Health check OK"
+      }
+    },
+    "gateway": {
+      "service": "gateway",
+      "port": 8000,
+      "status": "✅ Opérationnel",
+      "response_time": 506.68,
+      "endpoints": {
+        "/": "✅ OK",
+        "/docs": "❌ HTTP 404",
+        "/health": "✅ Health check OK"
+      }
+    }
+  },
+  "summary": {
+    "operational_services": 6,
+    "total_services": 7,
+    "success_rate": 85.71428571428571
+  },
+  "functional_tests": {
+    "authentication": {
+      "test": "Flux d'authentification",
+      "status": "❌ Échec",
+      "details": [
+        "❌ Login endpoint: HTTP 404"
+      ]
+    },
+    "security_headers": {
+      "test": "Headers de sécurité",
+      "status": "✅ OK",
+      "details": [
+        "✅ X-Content-Type-Options: nosniff",
+        "✅ X-Frame-Options: DENY",
+        "✅ X-XSS-Protection: 1; mode=block",
+        "✅ Strict-Transport-Security: max-age=31536000; includeSubDomains"
+      ]
+    },
+    "rate_limiting": {
+      "test": "Rate Limiting",
+      "status": "⚠️ Non testé",
+      "details": [
+        "Rate limiting nécessite des tests de charge spécifiques"
+      ]
+    }
+  }
+}

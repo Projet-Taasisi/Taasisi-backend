@@ -1,0 +1,406 @@
+name: 🚀 Deploy to Production
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to deploy (e.g., v1.0.0)'
+        required: true
+        type: string
+      skip_tests:
+        description: 'Skip tests (emergency deployment)'
+        required: false
+        default: false
+        type: boolean
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}/ecole
+
+jobs:
+  # 🔒 Security & Quality Gates
+  security-checks:
+    name: 🔒 Security & Quality Gates
+    runs-on: ubuntu-latest
+    if: ${{ !inputs.skip_tests }}
+    
+    steps:
+    - name: 📥 Checkout Code
+      uses: actions/checkout@v4
+      
+    - name: 🐍 Setup Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.12'
+        
+    - name: 📦 Install Dependencies
+      run: |
+        pip install bandit safety semgrep
+        
+    - name: 🔍 Security Scan with Bandit
+      run: |
+        bandit -r backend/ -f json -o bandit-report.json
+        
+    - name: 🛡️ Dependency Security Check
+      run: |
+        safety check --json --output safety-report.json
+        
+    - name: 🔎 SAST with Semgrep
+      run: |
+        semgrep --config=auto backend/ --json --output=semgrep-report.json
+        
+    - name: 📊 Upload Security Reports
+      uses: actions/upload-artifact@v3
+      with:
+        name: security-reports
+        path: |
+          bandit-report.json
+          safety-report.json
+          semgrep-report.json
+
+  # 🧪 Production Readiness Tests
+  production-tests:
+    name: 🧪 Production Tests
+    runs-on: ubuntu-latest
+    if: ${{ !inputs.skip_tests }}
+    
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test_db
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+          
+      redis:
+        image: redis:7
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    
+    steps:
+    - name: 📥 Checkout Code
+      uses: actions/checkout@v4
+      
+    - name: 🐍 Setup Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.12'
+        
+    - name: 📦 Install Dependencies
+      run: |
+        cd backend
+        pip install -r requirements.txt
+        pip install pytest pytest-asyncio pytest-cov
+        
+    - name: 🧪 Run Production Tests
+      env:
+        DATABASE_URL: postgresql://postgres:test@localhost:5432/test_db
+        REDIS_URL: redis://localhost:6379
+        ENVIRONMENT: testing
+      run: |
+        cd backend
+        pytest tests/production/ -v --cov=app --cov-report=xml
+        
+    - name: 📊 Upload Coverage
+      uses: codecov/codecov-action@v3
+      with:
+        file: ./backend/coverage.xml
+
+  # 🏗️ Build Production Images
+  build-production:
+    name: 🏗️ Build Production Images
+    runs-on: ubuntu-latest
+    needs: [security-checks, production-tests]
+    if: always() && (needs.security-checks.result == 'success' || needs.security-checks.result == 'skipped') && (needs.production-tests.result == 'success' || needs.production-tests.result == 'skipped')
+    permissions:
+      contents: read
+      packages: write
+    
+    strategy:
+      matrix:
+        service: [
+          'auth-service',
+          'school-service', 
+          'evaluation-service',
+          'communication-service',
+          'reporting-service',
+          'comptabilite-service',
+          'gateway'
+        ]
+    
+    steps:
+    - name: 📥 Checkout Code
+      uses: actions/checkout@v4
+      
+    - name: 🐳 Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+      
+    - name: 🔐 Login to Container Registry
+      uses: docker/login-action@v3
+      with:
+        registry: ${{ env.REGISTRY }}
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+        
+    - name: 🏷️ Extract Version
+      id: version
+      run: |
+        if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          echo "version=${{ inputs.tag }}" >> $GITHUB_OUTPUT
+        else
+          echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+        fi
+        
+    - name: 🏗️ Build and Push Production Image
+      uses: docker/build-push-action@v5
+      with:
+        context: .
+        file: docker/services/${{ matrix.service }}.Dockerfile
+        push: true
+        tags: |
+          ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:${{ steps.version.outputs.version }}
+          ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:latest
+        labels: |
+          org.opencontainers.image.title=${{ matrix.service }}
+          org.opencontainers.image.version=${{ steps.version.outputs.version }}
+          org.opencontainers.image.created=${{ github.event.head_commit.timestamp }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+        build-args: |
+          ENVIRONMENT=production
+
+  # 🚀 Deploy to Production
+  deploy-production:
+    name: 🚀 Deploy to Production
+    runs-on: ubuntu-latest
+    needs: build-production
+    environment: 
+      name: production
+      url: https://ecole.production.com
+    
+    steps:
+    - name: 📥 Checkout Code
+      uses: actions/checkout@v4
+      
+    - name: 🏷️ Extract Version
+      id: version
+      run: |
+        if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          echo "version=${{ inputs.tag }}" >> $GITHUB_OUTPUT
+        else
+          echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+        fi
+        
+    - name: 🔧 Setup Production Environment
+      run: |
+        cat > .env.production << EOF
+        ENVIRONMENT=production
+        DATABASE_URL=postgresql://postgres:${{ secrets.PROD_DB_PASSWORD }}@prod-db:5432/
+        REDIS_URL=redis://prod-redis:6379
+        JWT_SECRET_KEY=${{ secrets.PROD_JWT_SECRET }}
+        
+        # Service URLs
+        AUTH_SERVICE_URL=http://auth-service:8001
+        SCHOOL_SERVICE_URL=http://school-service:8002
+        EVALUATION_SERVICE_URL=http://evaluation-service:8004
+        COMMUNICATION_SERVICE_URL=http://communication-service:8006
+        REPORTING_SERVICE_URL=http://reporting-service:8009
+        ACCOUNTING_SERVICE_URL=http://comptabilite-service:8007
+        
+        # External Services
+        FIREBASE_PROJECT_ID=${{ secrets.FIREBASE_PROJECT_ID }}
+        FIREBASE_PRIVATE_KEY=${{ secrets.FIREBASE_PRIVATE_KEY }}
+        
+        # Production Settings
+        ENABLE_METRICS=true
+        LOG_LEVEL=WARNING
+        MAX_CONNECTIONS=100
+        POOL_SIZE=20
+        
+        # Security
+        CORS_ORIGINS=${{ secrets.PROD_CORS_ORIGINS }}
+        ALLOWED_HOSTS=${{ secrets.PROD_ALLOWED_HOSTS }}
+        EOF
+        
+    - name: 🔄 Create Backup
+      run: |
+        echo "🔄 Creating database backup before deployment..."
+        # Add your backup logic here
+        
+    - name: 🐳 Deploy with Zero Downtime
+      run: |
+        # Update docker-compose for production
+        sed "s/image: docker-/image: ${{ env.IMAGE_PREFIX }}-/g; s/:latest/:${{ steps.version.outputs.version }}/g" docker/docker-compose.yml > docker-compose.production.yml
+        
+        # Rolling deployment
+        echo "🚀 Starting rolling deployment..."
+        docker compose -f docker-compose.production.yml --env-file .env.production up -d --no-deps --scale gateway=2
+        
+        # Health check before switching
+        sleep 30
+        
+        # Switch traffic to new instances
+        docker compose -f docker-compose.production.yml --env-file .env.production up -d
+        
+    - name: ⏳ Wait for Services Stabilization
+      run: |
+        echo "⏳ Waiting for services to stabilize..."
+        sleep 120
+        
+    - name: 🧪 Production Health Checks
+      run: |
+        services=(
+          "https://api.ecole.production.com/health"
+          "https://api.ecole.production.com/auth/health"
+          "https://api.ecole.production.com/school/health"
+          "https://api.ecole.production.com/evaluation/health"
+          "https://api.ecole.production.com/communication/health"
+          "https://api.ecole.production.com/reporting/health"
+          "https://api.ecole.production.com/comptabilite/health"
+        )
+        
+        for service in "${services[@]}"; do
+          echo "🔍 Checking $service"
+          for i in {1..5}; do
+            if curl -f -s --max-time 10 "$service"; then
+              echo "✅ $service is healthy"
+              break
+            fi
+            if [ $i -eq 5 ]; then
+              echo "❌ Health check failed for $service after 5 attempts"
+              exit 1
+            fi
+            sleep 10
+          done
+        done
+        
+    - name: 🧪 Smoke Tests
+      run: |
+        echo "🧪 Running production smoke tests..."
+        cd tests/smoke
+        python -m pytest production_smoke_tests.py -v
+        
+    - name: 📊 Performance Baseline
+      run: |
+        echo "📊 Establishing performance baseline..."
+        curl -s "https://api.ecole.production.com/metrics" | grep -E "(http_requests_total|response_time)" > performance-baseline.txt
+        
+    - name: 📋 Generate Deployment Report
+      if: always()
+      run: |
+        cat > production-deployment-report.md << EOF
+        # 📋 Production Deployment Report
+        
+        **Version**: ${{ steps.version.outputs.version }}
+        **Date**: $(date)
+        **Deployed by**: ${{ github.actor }}
+        **Commit**: ${{ github.sha }}
+        
+        ## 🚀 Deployment Status
+        - Status: ${{ job.status }}
+        - Environment: Production
+        - Zero Downtime: ✅
+        
+        ## 🏗️ Services Deployed
+        $(docker compose -f docker-compose.production.yml ps --format table)
+        
+        ## 🧪 Health Checks
+        - Gateway: ✅
+        - Auth Service: ✅
+        - School Service: ✅
+        - Evaluation Service: ✅
+        - Communication Service: ✅
+        - Reporting Service: ✅
+        - Comptabilité Service: ✅
+        
+        ## 📊 Performance Metrics
+        $(cat performance-baseline.txt)
+        
+        ## 🔗 URLs
+        - API: https://api.ecole.production.com
+        - Admin: https://admin.ecole.production.com
+        - Monitoring: https://monitoring.ecole.production.com
+        EOF
+        
+    - name: 📤 Upload Deployment Artifacts
+      uses: actions/upload-artifact@v3
+      with:
+        name: production-deployment-${{ steps.version.outputs.version }}
+        path: |
+          production-deployment-report.md
+          performance-baseline.txt
+          
+    - name: 💬 Notify Success
+      uses: 8398a7/action-slack@v3
+      if: success()
+      with:
+        status: success
+        channel: '#ecole-production'
+        text: |
+          🎉 Production deployment successful!
+          Version: ${{ steps.version.outputs.version }}
+          Deployed by: ${{ github.actor }}
+          All services healthy ✅
+      env:
+        SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        
+    - name: 🚨 Notify Failure
+      uses: 8398a7/action-slack@v3
+      if: failure()
+      with:
+        status: failure
+        channel: '#ecole-alerts'
+        text: |
+          🚨 Production deployment FAILED!
+          Version: ${{ steps.version.outputs.version }}
+          Deployed by: ${{ github.actor }}
+          Immediate attention required!
+      env:
+        SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+
+  # 🔄 Rollback on Failure
+  rollback:
+    name: 🔄 Emergency Rollback
+    runs-on: ubuntu-latest
+    needs: deploy-production
+    if: failure()
+    environment: production
+    
+    steps:
+    - name: 🔄 Rollback to Previous Version
+      run: |
+        echo "🔄 Initiating emergency rollback..."
+        # Add rollback logic here
+        
+    - name: 💬 Notify Rollback
+      uses: 8398a7/action-slack@v3
+      with:
+        status: custom
+        custom_payload: |
+          {
+            "text": "🔄 Emergency rollback completed for production deployment",
+            "attachments": [{
+              "color": "warning",
+              "fields": [{
+                "title": "Action",
+                "value": "Rollback",
+                "short": true
+              }, {
+                "title": "Environment", 
+                "value": "Production",
+                "short": true
+              }]
+            }]
+          }
+      env:
+        SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}

@@ -1,0 +1,29 @@
+version: '3.8'
+
+services:
+  # Service PostgreSQL pour le développement
+  postgres:
+    image: postgres:15
+    container_name: ecole_postgres
+    restart: always
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: evaluation_password
+      POSTGRES_MULTIPLE_DATABASES: auth_db,school_db,evaluation_db,attendance_db,discipline_db,communication_db,comptabilite_db,reporting_db,schedule_db,academic_db
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-multiple-databases.sh:/docker-entrypoint-initdb.d/init-multiple-databases.sh
+    ports:
+      - "5432:5432"
+    networks:
+      - ecole_network
+
+# Volumes pour persister les données
+volumes:
+  postgres_data:
+    name: ecole_postgres_data
+
+# Réseaux pour isoler les communications
+networks:
+  ecole_network:
+    name: ecole_network

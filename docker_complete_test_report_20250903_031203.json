@@ -1,0 +1,338 @@
+{
+  "timestamp": "2025-09-03T03:12:02.779962",
+  "containers": {
+    "auth-service": {
+      "status": "not_found",
+      "error": "Container not found"
+    },
+    "school-service": {
+      "status": "not_found",
+      "error": "Container not found"
+    },
+    "evaluation-service": {
+      "status": "not_found",
+      "error": "Container not found"
+    },
+    "communication-service": {
+      "status": "not_found",
+      "error": "Container not found"
+    },
+    "comptabilite-service": {
+      "status": "not_found",
+      "error": "Container not found"
+    },
+    "reporting-service": {
+      "status": "not_found",
+      "error": "Container not found"
+    },
+    "gateway": {
+      "status": "not_found",
+      "error": "Container not found"
+    },
+    "auth-db": {
+      "status": "not_found",
+      "error": "Container not found"
+    },
+    "school-db": {
+      "status": "not_found",
+      "error": "Container not found"
+    },
+    "evaluation-db": {
+      "status": "not_found",
+      "error": "Container not found"
+    },
+    "communication-db": {
+      "status": "not_found",
+      "error": "Container not found"
+    },
+    "accounting-db": {
+      "status": "not_found",
+      "error": "Container not found"
+    },
+    "reporting-db": {
+      "status": "not_found",
+      "error": "Container not found"
+    },
+    "redis": {
+      "status": "not_found",
+      "error": "Container not found"
+    },
+    "rabbitmq": {
+      "status": "not_found",
+      "error": "Container not found"
+    }
+  },
+  "services": {
+    "auth-service": {
+      "port": 8001,
+      "endpoints": {
+        "root": {
+          "status": "error",
+          "error": "[Errno 104] Connection reset by peer"
+        },
+        "health": {
+          "status": "error",
+          "error": "[Errno 104] Connection reset by peer"
+        },
+        "docs": {
+          "status": "error",
+          "error": "[Errno 104] Connection reset by peer"
+        },
+        "openapi": {
+          "status": "error",
+          "error": "[Errno 104] Connection reset by peer"
+        }
+      }
+    },
+    "school-service": {
+      "port": 8002,
+      "endpoints": {
+        "root": {
+          "status": "error",
+          "error": "[Errno 104] Connection reset by peer"
+        },
+        "health": {
+          "status": "error",
+          "error": "[Errno 104] Connection reset by peer"
+        },
+        "docs": {
+          "status": "error",
+          "error": "[Errno 104] Connection reset by peer"
+        },
+        "openapi": {
+          "status": "error",
+          "error": "[Errno 104] Connection reset by peer"
+        }
+      }
+    },
+    "evaluation-service": {
+      "port": 8004,
+      "endpoints": {
+        "root": {
+          "status_code": 200,
+          "response_time_ms": 7.29,
+          "content_type": "application/json"
+        },
+        "health": {
+          "status_code": 200,
+          "response_time_ms": 3.78,
+          "content_type": "application/json",
+          "health_data": {
+            "status": "healthy",
+            "service": "Service d'Évaluation",
+            "version": "0.2.0",
+            "environment": "development",
+            "database": "connected",
+            "rabbitmq": false,
+            "redis": false,
+            "scheduler": "running"
+          }
+        },
+        "docs": {
+          "status_code": 200,
+          "response_time_ms": 3.4,
+          "content_type": "text/html; charset=utf-8"
+        },
+        "openapi": {
+          "status_code": 200,
+          "response_time_ms": 189.01,
+          "content_type": "application/json"
+        }
+      }
+    },
+    "communication-service": {
+      "port": 8006,
+      "endpoints": {
+        "root": {
+          "status_code": 200,
+          "response_time_ms": 12.81,
+          "content_type": "application/json"
+        },
+        "health": {
+          "status_code": 200,
+          "response_time_ms": 9.35,
+          "content_type": "application/json",
+          "health_data": {
+            "status": "degraded",
+            "services": {
+              "database": {
+                "status": "disconnected",
+                "error": "No module named 'psycopg2'"
+              },
+              "redis": "disabled",
+              "rabbitmq": "disabled"
+            }
+          }
+        },
+        "docs": {
+          "status_code": 200,
+          "response_time_ms": 3.38,
+          "content_type": "text/html; charset=utf-8"
+        },
+        "openapi": {
+          "status_code": 200,
+          "response_time_ms": 6.31,
+          "content_type": "application/json"
+        }
+      }
+    },
+    "comptabilite-service": {
+      "port": 8007,
+      "endpoints": {
+        "root": {
+          "status_code": 200,
+          "response_time_ms": 13.1,
+          "content_type": "application/json"
+        },
+        "health": {
+          "status_code": 200,
+          "response_time_ms": 6.93,
+          "content_type": "application/json",
+          "health_data": {
+            "status": "OK",
+            "timestamp": "2025-09-03T01:12:03.113983"
+          }
+        },
+        "docs": {
+          "status_code": 200,
+          "response_time_ms": 5.79,
+          "content_type": "text/html; charset=utf-8"
+        },
+        "openapi": {
+          "status_code": 200,
+          "response_time_ms": 118.1,
+          "content_type": "application/json"
+        }
+      }
+    },
+    "reporting-service": {
+      "port": 8009,
+      "endpoints": {
+        "root": {
+          "status": "error",
+          "error": "Cannot connect to host localhost:8009 ssl:default [Connect call failed ('127.0.0.1', 8009)]"
+        },
+        "health": {
+          "status": "error",
+          "error": "Cannot connect to host localhost:8009 ssl:default [Connect call failed ('127.0.0.1', 8009)]"
+        },
+        "docs": {
+          "status": "error",
+          "error": "Cannot connect to host localhost:8009 ssl:default [Connect call failed ('127.0.0.1', 8009)]"
+        },
+        "openapi": {
+          "status": "error",
+          "error": "Cannot connect to host localhost:8009 ssl:default [Connect call failed ('127.0.0.1', 8009)]"
+        }
+      }
+    },
+    "gateway": {
+      "port": 8000,
+      "endpoints": {
+        "root": {
+          "status_code": 200,
+          "response_time_ms": 46.57,
+          "content_type": "application/json"
+        },
+        "health": {
+          "status_code": 200,
+          "response_time_ms": 20.19,
+          "content_type": "application/json",
+          "health_data": {
+            "status": "healthy",
+            "version": "1.0.0",
+            "environment": "production"
+          }
+        },
+        "docs": {
+          "status_code": 404,
+          "response_time_ms": 24.19,
+          "content_type": "application/json"
+        },
+        "openapi": {
+          "status_code": 404,
+          "response_time_ms": 18.45,
+          "content_type": "application/json"
+        }
+      }
+    }
+  },
+  "infrastructure": {},
+  "integration": {
+    "gateway_routing": {
+      "/auth/health": {
+        "target_service": "auth-service",
+        "status_code": 404,
+        "response_time_ms": 19.33,
+        "success": false
+      },
+      "/school/health": {
+        "target_service": "school-service",
+        "status_code": 404,
+        "response_time_ms": 24.37,
+        "success": false
+      },
+      "/evaluation/health": {
+        "target_service": "evaluation-service",
+        "status_code": 404,
+        "response_time_ms": 15.31,
+        "success": false
+      },
+      "/communication/health": {
+        "target_service": "communication-service",
+        "status_code": 404,
+        "response_time_ms": 14.56,
+        "success": false
+      },
+      "/comptabilite/health": {
+        "target_service": "comptabilite-service",
+        "status_code": 404,
+        "response_time_ms": 18.1,
+        "success": false
+      },
+      "/reporting/health": {
+        "target_service": "reporting-service",
+        "status_code": 404,
+        "response_time_ms": 13.61,
+        "success": false
+      }
+    },
+    "container_logs": {
+      "auth-service": {
+        "status": "error",
+        "error": "404 Client Error for http+docker://localhost/v1.51/containers/docker-auth-service-1/json: Not Found (\"No such container: docker-auth-service-1\")"
+      },
+      "school-service": {
+        "status": "error",
+        "error": "404 Client Error for http+docker://localhost/v1.51/containers/docker-school-service-1/json: Not Found (\"No such container: docker-school-service-1\")"
+      },
+      "evaluation-service": {
+        "status": "error",
+        "error": "404 Client Error for http+docker://localhost/v1.51/containers/docker-evaluation-service-1/json: Not Found (\"No such container: docker-evaluation-service-1\")"
+      },
+      "communication-service": {
+        "status": "error",
+        "error": "404 Client Error for http+docker://localhost/v1.51/containers/docker-communication-service-1/json: Not Found (\"No such container: docker-communication-service-1\")"
+      },
+      "comptabilite-service": {
+        "status": "error",
+        "error": "404 Client Error for http+docker://localhost/v1.51/containers/docker-comptabilite-service-1/json: Not Found (\"No such container: docker-comptabilite-service-1\")"
+      },
+      "reporting-service": {
+        "status": "error",
+        "error": "404 Client Error for http+docker://localhost/v1.51/containers/docker-reporting-service-1/json: Not Found (\"No such container: docker-reporting-service-1\")"
+      },
+      "gateway": {
+        "status": "error",
+        "error": "404 Client Error for http+docker://localhost/v1.51/containers/docker-gateway-1/json: Not Found (\"No such container: docker-gateway-1\")"
+      }
+    }
+  },
+  "summary": {
+    "containers_score": 0.0,
+    "services_score": 57.14285714285714,
+    "global_score": 14.285714285714285,
+    "total_healthy": 4,
+    "total_checks": 28
+  }
+}

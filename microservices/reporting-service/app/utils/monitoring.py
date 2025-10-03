@@ -1,0 +1,404 @@
+"""Module de monitoring Prometheus pour le service de rapports"""
+
+import time
+import logging
+from typing import Dict, Any, Optional
+from prometheus_client import Counter, Histogram, Gauge, Info, generate_latest, CONTENT_TYPE_LATEST
+from functools import wraps
+import asyncio
+from datetime import datetime
+
+from app.core.config import settings
+
+# Logger
+logger = logging.getLogger(settings.SERVICE_NAME)
+
+# =============================================================================
+# MÉTRIQUES OPÉRATIONNELLES
+# =============================================================================
+
+# Compteurs de requêtes HTTP
+http_requests_total = Counter(
+    'reporting_http_requests_total',
+    'Total des requêtes HTTP',
+    ['method', 'endpoint', 'status_code']
+)
+
+# Histogramme des temps de réponse
+http_request_duration_seconds = Histogram(
+    'reporting_http_request_duration_seconds',
+    'Durée des requêtes HTTP en secondes',
+    ['method', 'endpoint']
+)
+
+# Compteur d'erreurs
+http_errors_total = Counter(
+    'reporting_http_errors_total',
+    'Total des erreurs HTTP',
+    ['endpoint', 'error_type']
+)
+
+# =============================================================================
+# MÉTRIQUES MÉTIER - RAPPORTS
+# =============================================================================
+
+# Compteur de rapports générés
+reports_generated_total = Counter(
+    'reporting_reports_generated_total',
+    'Total des rapports générés',
+    ['report_type', 'status', 'ecole_id']
+)
+
+# Histogramme du temps de génération des rapports
+report_generation_duration_seconds = Histogram(
+    'reporting_report_generation_duration_seconds',
+    'Durée de génération des rapports en secondes',
+    ['report_type']
+)
+
+# Jauge des rapports en cours de traitement
+reports_processing_current = Gauge(
+    'reporting_reports_processing_current',
+    'Nombre de rapports en cours de traitement',
+    ['report_type']
+)
+
+# Compteur d'exports de rapports
+report_exports_total = Counter(
+    'reporting_report_exports_total',
+    'Total des exports de rapports',
+    ['format', 'report_type']
+)
+
+# =============================================================================
+# MÉTRIQUES MÉTIER - DASHBOARDS
+# =============================================================================
+
+# Compteur de dashboards consultés
+dashboards_viewed_total = Counter(
+    'reporting_dashboards_viewed_total',
+    'Total des consultations de dashboards',
+    ['user_role', 'ecole_id']
+)
+
+# Histogramme du temps de chargement des dashboards
+dashboard_load_duration_seconds = Histogram(
+    'reporting_dashboard_load_duration_seconds',
+    'Durée de chargement des dashboards en secondes',
+    ['user_role']
+)
+
+# =============================================================================
+# MÉTRIQUES CACHE REDIS
+# =============================================================================
+
+# Compteur de hits/miss du cache
+cache_operations_total = Counter(
+    'reporting_cache_operations_total',
+    'Total des opérations de cache',
+    ['operation', 'result']  # operation: get/set/delete, result: hit/miss/success/error
+)
+
+# Histogramme des temps d'opération cache
+cache_operation_duration_seconds = Histogram(
+    'reporting_cache_operation_duration_seconds',
+    'Durée des opérations de cache en secondes',
+    ['operation']
+)
+
+# Jauge de la taille du cache
+cache_size_bytes = Gauge(
+    'reporting_cache_size_bytes',
+    'Taille du cache Redis en bytes'
+)
+
+# =============================================================================
+# MÉTRIQUES SYSTÈME
+# =============================================================================
+
+# Informations sur le service
+service_info = Info(
+    'reporting_service_info',
+    'Informations sur le service de rapports'
+)
+
+# Jauge du nombre de connexions actives
+active_connections = Gauge(
+    'reporting_active_connections',
+    'Nombre de connexions actives'
+)
+
+# Jauge de l'utilisation mémoire
+memory_usage_bytes = Gauge(
+    'reporting_memory_usage_bytes',
+    'Utilisation mémoire en bytes'
+)
+
+# =============================================================================
+# DÉCORATEURS DE MONITORING
+# =============================================================================
+
+def monitor_endpoint(endpoint_name: str):
+    """Décorateur pour monitorer les endpoints"""
+    def decorator(func):
+        @wraps(func)
+        async def async_wrapper(*args, **kwargs):
+            start_time = time.time()
+            method = "GET"  # Par défaut, peut être amélioré
+            status_code = "200"
+            
+            try:
+                result = await func(*args, **kwargs)
+                return result
+            except Exception as e:
+                status_code = "500"
+                http_errors_total.labels(
+                    endpoint=endpoint_name,
+                    error_type=type(e).__name__
+                ).inc()
+                raise
+            finally:
+                duration = time.time() - start_time
+                http_requests_total.labels(
+                    method=method,
+                    endpoint=endpoint_name,
+                    status_code=status_code
+                ).inc()
+                http_request_duration_seconds.labels(
+                    method=method,
+                    endpoint=endpoint_name
+                ).observe(duration)
+        
+        @wraps(func)
+        def sync_wrapper(*args, **kwargs):
+            start_time = time.time()
+            method = "GET"
+            status_code = "200"
+            
+            try:
+                result = func(*args, **kwargs)
+                return result
+            except Exception as e:
+                status_code = "500"
+                http_errors_total.labels(
+                    endpoint=endpoint_name,
+                    error_type=type(e).__name__
+                ).inc()
+                raise
+            finally:
+                duration = time.time() - start_time
+                http_requests_total.labels(
+                    method=method,
+                    endpoint=endpoint_name,
+                    status_code=status_code
+                ).inc()
+                http_request_duration_seconds.labels(
+                    method=method,
+                    endpoint=endpoint_name
+                ).observe(duration)
+        
+        return async_wrapper if asyncio.iscoroutinefunction(func) else sync_wrapper
+    return decorator
+
+
+def monitor_report_generation(report_type: str):
+    """Décorateur pour monitorer la génération de rapports"""
+    def decorator(func):
+        @wraps(func)
+        async def async_wrapper(*args, **kwargs):
+            start_time = time.time()
+            reports_processing_current.labels(report_type=report_type).inc()
+            
+            try:
+                result = await func(*args, **kwargs)
+                reports_generated_total.labels(
+                    report_type=report_type,
+                    status="success",
+                    ecole_id=kwargs.get('ecole_id', 'unknown')
+                ).inc()
+                return result
+            except Exception as e:
+                reports_generated_total.labels(
+                    report_type=report_type,
+                    status="error",
+                    ecole_id=kwargs.get('ecole_id', 'unknown')
+                ).inc()
+                logger.error(f"Erreur génération rapport {report_type}: {str(e)}")
+                raise
+            finally:
+                duration = time.time() - start_time
+                report_generation_duration_seconds.labels(
+                    report_type=report_type
+                ).observe(duration)
+                reports_processing_current.labels(report_type=report_type).dec()
+        
+        return async_wrapper if asyncio.iscoroutinefunction(func) else func
+    return decorator
+
+
+def monitor_cache_operation(operation: str):
+    """Décorateur pour monitorer les opérations de cache"""
+    def decorator(func):
+        @wraps(func)
+        async def async_wrapper(*args, **kwargs):
+            start_time = time.time()
+            
+            try:
+                result = await func(*args, **kwargs)
+                # Déterminer si c'est un hit ou miss pour les opérations get
+                if operation == "get":
+                    cache_result = "hit" if result is not None else "miss"
+                else:
+                    cache_result = "success"
+                
+                cache_operations_total.labels(
+                    operation=operation,
+                    result=cache_result
+                ).inc()
+                return result
+            except Exception as e:
+                cache_operations_total.labels(
+                    operation=operation,
+                    result="error"
+                ).inc()
+                raise
+            finally:
+                duration = time.time() - start_time
+                cache_operation_duration_seconds.labels(
+                    operation=operation
+                ).observe(duration)
+        
+        return async_wrapper if asyncio.iscoroutinefunction(func) else func
+    return decorator
+
+
+# =============================================================================
+# FONCTIONS UTILITAIRES
+# =============================================================================
+
+def init_service_info():
+    """Initialise les informations du service"""
+    service_info.info({
+        'service_name': settings.SERVICE_NAME,
+        'version': settings.VERSION,
+        'description': settings.DESCRIPTION,
+        'start_time': datetime.now().isoformat()
+    })
+
+
+def record_dashboard_view(user_role: str, ecole_id: str):
+    """Enregistre une consultation de dashboard"""
+    dashboards_viewed_total.labels(
+        user_role=user_role,
+        ecole_id=ecole_id
+    ).inc()
+
+
+def record_report_export(format_type: str, report_type: str):
+    """Enregistre un export de rapport"""
+    report_exports_total.labels(
+        format=format_type,
+        report_type=report_type
+    ).inc()
+
+
+def update_active_connections(count: int):
+    """Met à jour le nombre de connexions actives"""
+    active_connections.set(count)
+
+
+def update_memory_usage(bytes_used: int):
+    """Met à jour l'utilisation mémoire"""
+    memory_usage_bytes.set(bytes_used)
+
+
+def update_cache_size(size_bytes: int):
+    """Met à jour la taille du cache"""
+    cache_size_bytes.set(size_bytes)
+
+
+def get_prometheus_metrics() -> str:
+    """Retourne les métriques au format Prometheus"""
+    return generate_latest()
+
+
+def get_metrics_content_type() -> str:
+    """Retourne le content-type pour les métriques Prometheus"""
+    return CONTENT_TYPE_LATEST
+
+
+# =============================================================================
+# MÉTRIQUES MÉTIER SPÉCIALISÉES
+# =============================================================================
+
+def get_business_metrics() -> Dict[str, Any]:
+    """Retourne les métriques métier sous forme de dictionnaire"""
+    return {
+        "reports": {
+            "total_generated": reports_generated_total._value.sum(),
+            "currently_processing": reports_processing_current._value.sum(),
+            "total_exports": report_exports_total._value.sum(),
+        },
+        "dashboards": {
+            "total_views": dashboards_viewed_total._value.sum(),
+        },
+        "cache": {
+            "total_operations": cache_operations_total._value.sum(),
+            "current_size_bytes": cache_size_bytes._value.get(),
+        },
+        "system": {
+            "active_connections": active_connections._value.get(),
+            "memory_usage_bytes": memory_usage_bytes._value.get(),
+        },
+        "service_info": {
+            "name": settings.SERVICE_NAME,
+            "version": settings.VERSION,
+            "uptime_seconds": time.time() - (service_info._value.get('start_time', time.time())),
+        }
+    }
+
+
+def get_health_status() -> Dict[str, Any]:
+    """Retourne le statut de santé du service"""
+    try:
+        # Vérifications de santé basiques
+        current_time = datetime.now()
+        
+        # Vérifier si le service répond
+        service_healthy = True
+        
+        # Vérifier les métriques critiques
+        error_rate = http_errors_total._value.sum() / max(http_requests_total._value.sum(), 1)
+        high_error_rate = error_rate > 0.1  # Plus de 10% d'erreurs
+        
+        # Statut global
+        overall_status = "healthy" if service_healthy and not high_error_rate else "unhealthy"
+        
+        return {
+            "status": overall_status,
+            "timestamp": current_time.isoformat(),
+            "service": settings.SERVICE_NAME,
+            "version": settings.VERSION,
+            "checks": {
+                "service_responsive": service_healthy,
+                "error_rate_acceptable": not high_error_rate,
+                "error_rate": round(error_rate * 100, 2)
+            },
+            "metrics_summary": {
+                "total_requests": http_requests_total._value.sum(),
+                "total_errors": http_errors_total._value.sum(),
+                "reports_generated": reports_generated_total._value.sum(),
+                "cache_operations": cache_operations_total._value.sum(),
+            }
+        }
+    except Exception as e:
+        logger.error(f"Erreur lors de la vérification de santé: {str(e)}")
+        return {
+            "status": "unhealthy",
+            "timestamp": datetime.now().isoformat(),
+            "error": str(e)
+        }
+
+
+# Initialiser les informations du service au chargement du module
+init_service_info()

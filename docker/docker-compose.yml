@@ -1,0 +1,246 @@
+services:
+  # API Gateway
+  gateway:
+    build:
+      context: ../microservices/gateway
+      dockerfile: ../../docker/services/gateway.Dockerfile
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    ports:
+      - "8000:8000"
+    depends_on:
+      - auth-service
+      - school-service
+      - evaluation-service
+      - communication-service
+      - comptabilite-service
+    environment:
+      - ENVIRONMENT=production
+      - JWT_SECRET_KEY=a-tres-longue-cle-secrete-aleatoire-pour-le-developpement
+    networks:
+      - ecole-network
+
+  # Authentication Service
+  auth-service:
+    build:
+      context: ../microservices/auth-service
+      dockerfile: ../../docker/services/auth-service.Dockerfile
+    ports:
+      - "8001:8001"
+    depends_on:
+      - auth-db
+      - redis
+    environment:
+      - DATABASE_URL=postgresql://postgres:postgres@auth-db:5432/auth_db
+      - JWT_SECRET_KEY=a-tres-longue-cle-secrete-aleatoire-pour-le-developpement
+      - JWT_ALGORITHM=HS256
+      - JWT_EXPIRATION_MINUTES=30
+      - REDIS_URL=redis://redis:6379/0
+    volumes:
+      - ../microservices/auth-service:/app
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001", "--reload"]
+    networks:
+      - ecole-network
+
+  # School Service
+  school-service:
+    build:
+      context: ../microservices/school-service
+      dockerfile: ../../docker/services/school-service.Dockerfile
+    ports:
+      - "8002:8002"
+    depends_on:
+      - school-db
+      - auth-service
+    environment:
+      - DATABASE_URL=postgresql://postgres:postgres@school-db:5432/school_db
+      - AUTH_SERVICE_URL=http://auth-service:8001
+    volumes:
+      - ../microservices/school-service:/app
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8002", "--reload"]
+    networks:
+      - ecole-network
+
+
+
+  # Evaluation Service
+  evaluation-service:
+    build:
+      context: ../microservices/evaluation-service
+      dockerfile: ../../docker/services/evaluation-service.Dockerfile
+    ports:
+      - "8004:8004"
+    depends_on:
+      - evaluation-db
+      - auth-service
+      - school-service
+      - comptabilite-service
+    environment:
+      - DATABASE_URL=postgresql://postgres:postgres@evaluation-db:5432/evaluation_db
+      - AUTH_SERVICE_URL=http://auth-service:8001
+      - SCHOOL_SERVICE_URL=http://school-service:8002
+      - ACCOUNTING_SERVICE_URL=http://comptabilite-service:8007
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8004", "--reload"]
+    networks:
+      - ecole-network
+
+
+
+  # Communication Service
+  communication-service:
+    build:
+      context: ../microservices/communication-service
+      dockerfile: ../../docker/services/communication-service.Dockerfile
+    ports:
+      - "8006:8006"
+    depends_on:
+      - communication-db
+      - auth-service
+      - school-service
+    environment:
+      - DATABASE_URL=postgresql://postgres:postgres@communication-db:5432/communication_db
+      - AUTH_SERVICE_URL=http://auth-service:8001
+      - SCHOOL_SERVICE_URL=http://school-service:8002
+      - TWILIO_ACCOUNT_SID=
+      - TWILIO_AUTH_TOKEN=
+      - TWILIO_PHONE_NUMBER=
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8006", "--reload"]
+    networks:
+      - ecole-network
+
+  # Accounting Service
+  comptabilite-service:
+    build:
+      context: ../microservices/comptabilite-service
+      dockerfile: ../../docker/services/accounting-service.Dockerfile
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8007", "--reload"]
+    ports:
+      - "8007:8007"
+    depends_on:
+      - accounting-db
+      - auth-service
+      - school-service
+    environment:
+      - DATABASE_URL=postgresql://postgres:postgres@accounting-db:5432/accounting_db
+      - AUTH_SERVICE_URL=http://auth-service:8001
+      - SCHOOL_SERVICE_URL=http://school-service:8002
+    networks:
+      - ecole-network
+
+  # Reporting Service
+  reporting-service:
+    build:
+      context: ../microservices/reporting-service
+      dockerfile: ../../docker/services/reporting-service.Dockerfile
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8009", "--reload"]
+    ports:
+      - "8009:8009"
+    depends_on:
+      - reporting-db
+      - redis
+      - school-service
+      - evaluation-service
+      - communication-service
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@reporting-db:5432/reporting_db
+      - JWT_SECRET_KEY=a-tres-longue-cle-secrete-aleatoire-pour-le-developpement
+      - JWT_ALGORITHM=HS256
+      - JWT_EXPIRATION_MINUTES=30
+      - REDIS_URL=redis://redis:6379/0
+      - SCHOOL_SERVICE_URL=http://school-service:8002
+      - EVALUATION_SERVICE_URL=http://evaluation-service:8004
+      - COMMUNICATION_SERVICE_URL=http://communication-service:8006
+      - ENVIRONMENT=production
+    volumes:
+      - ../microservices/reporting-service:/app
+    networks:
+      - ecole-network
+
+  # Databases for each service
+  auth-db:
+    image: postgres:14
+    ports:
+      - "5433:5432"  # Port externe 5433 pour éviter conflit avec PostgreSQL local
+    volumes:
+      - auth-db-data:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=auth_db
+    networks:
+      - ecole-network
+
+  school-db:
+    image: postgres:14
+    ports:
+      - "5434:5432"  # Port externe 5434 pour school-service
+    volumes:
+      - school-db-data:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=school_db
+    networks:
+      - ecole-network
+
+
+
+  evaluation-db:
+    image: postgres:14
+    volumes:
+      - evaluation-db-data:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=evaluation_db
+    networks:
+      - ecole-network
+
+
+
+  communication-db:
+    image: postgres:14
+    volumes:
+      - communication-db-data:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=communication_db
+    networks:
+      - ecole-network
+
+  accounting-db:
+    image: postgres:14
+    volumes:
+      - accounting-db-data:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=accounting_db
+    networks:
+      - ecole-network
+
+  reporting-db:
+    image: postgres:14
+    ports:
+      - "5435:5432"  # Port externe 5435 pour éviter conflit
+    volumes:
+      - reporting-db-data:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=reporting_db
+    networks:
+      - ecole-network
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    networks:
+      - ecole-network
+
+networks:
+  ecole-network:
+    driver: bridge
+
+volumes:
+  auth-db-data:
+  school-db-data:
+  evaluation-db-data:
+  communication-db-data:
+  accounting-db-data:
+  reporting-db-data:

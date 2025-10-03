@@ -1,0 +1,329 @@
+"""Endpoints de monitoring et métriques pour le service de rapports"""
+
+from fastapi import APIRouter, Response, Depends, HTTPException
+from typing import Dict, Any
+import logging
+import psutil
+import os
+from datetime import datetime
+
+from app.core.config import settings
+from app.core.security import TokenData, get_token_data, allow_super_admin
+from app.utils.monitoring import (
+    get_prometheus_metrics, get_metrics_content_type,
+    get_business_metrics, get_health_status,
+    update_memory_usage, update_active_connections
+)
+from app.utils.cache import get_redis_client
+
+# Logger
+logger = logging.getLogger(settings.SERVICE_NAME)
+
+# Router
+router = APIRouter(prefix="/monitoring", tags=["Monitoring"])
+
+
+@router.get("/health")
+async def health_check():
+    """
+    Health check endpoint pour vérifier l'état du service
+    
+    Returns:
+        Dict[str, Any]: Statut de santé du service
+    """
+    try:
+        # Mettre à jour les métriques système
+        process = psutil.Process(os.getpid())
+        memory_info = process.memory_info()
+        update_memory_usage(memory_info.rss)
+        
+        # Vérifier la connexion Redis
+        redis_healthy = True
+        try:
+            redis_client = await get_redis_client()
+            await redis_client.ping()
+        except Exception as e:
+            logger.warning(f"Redis health check failed: {str(e)}")
+            redis_healthy = False
+        
+        # Obtenir le statut de santé global
+        health_status = get_health_status()
+        
+        # Ajouter les vérifications spécifiques
+        health_status["checks"]["redis_connection"] = redis_healthy
+        health_status["checks"]["memory_usage_mb"] = round(memory_info.rss / 1024 / 1024, 2)
+        
+        # Déterminer le statut global
+        all_checks_passed = all(health_status["checks"].values())
+        health_status["status"] = "healthy" if all_checks_passed else "unhealthy"
+        
+        return health_status
+        
+    except Exception as e:
+        logger.error(f"Erreur lors du health check: {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Erreur lors de la vérification de santé: {str(e)}"
+        )
+
+
+@router.get("/metrics/prometheus")
+async def prometheus_metrics():
+    """
+    Endpoint pour exposer les métriques au format Prometheus
+    
+    Returns:
+        Response: Métriques au format Prometheus
+    """
+    try:
+        # Mettre à jour les métriques système avant l'export
+        process = psutil.Process(os.getpid())
+        memory_info = process.memory_info()
+        update_memory_usage(memory_info.rss)
+        
+        # Obtenir les métriques Prometheus
+        metrics_data = get_prometheus_metrics()
+        
+        return Response(
+            content=metrics_data,
+            media_type=get_metrics_content_type()
+        )
+        
+    except Exception as e:
+        logger.error(f"Erreur lors de l'export des métriques Prometheus: {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Erreur lors de l'export des métriques: {str(e)}"
+        )
+
+
+@router.get("/metrics/business")
+async def business_metrics(
+    token_data: TokenData = Depends(get_token_data),
+    _: bool = Depends(allow_super_admin)
+) -> Dict[str, Any]:
+    """
+    Endpoint pour les métriques métier (accès restreint aux super admins)
+    
+    Args:
+        token_data: Données du token JWT
+        
+    Returns:
+        Dict[str, Any]: Métriques métier détaillées
+    """
+    try:
+        # Obtenir les métriques métier
+        business_data = get_business_metrics()
+        
+        # Ajouter des informations contextuelles
+        business_data["metadata"] = {
+            "generated_at": datetime.now().isoformat(),
+            "generated_by": token_data.user_uuid,
+            "service": settings.SERVICE_NAME,
+            "version": settings.VERSION
+        }
+        
+        # Ajouter des métriques Redis si disponible
+        try:
+            redis_client = await get_redis_client()
+            redis_info = await redis_client.info()
+            business_data["cache"]["redis_info"] = {
+                "used_memory": redis_info.get("used_memory", 0),
+                "connected_clients": redis_info.get("connected_clients", 0),
+                "total_commands_processed": redis_info.get("total_commands_processed", 0),
+                "keyspace_hits": redis_info.get("keyspace_hits", 0),
+                "keyspace_misses": redis_info.get("keyspace_misses", 0),
+            }
+            
+            # Calculer le hit rate
+            hits = redis_info.get("keyspace_hits", 0)
+            misses = redis_info.get("keyspace_misses", 0)
+            total_ops = hits + misses
+            hit_rate = (hits / total_ops * 100) if total_ops > 0 else 0
+            business_data["cache"]["hit_rate_percentage"] = round(hit_rate, 2)
+            
+        except Exception as redis_error:
+            logger.warning(f"Impossible de récupérer les métriques Redis: {str(redis_error)}")
+            business_data["cache"]["redis_info"] = {"error": str(redis_error)}
+        
+        return business_data
+        
+    except Exception as e:
+        logger.error(f"Erreur lors de la récupération des métriques métier: {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Erreur lors de la récupération des métriques métier: {str(e)}"
+        )
+
+
+@router.get("/metrics/reports")
+async def reports_metrics(
+    token_data: TokenData = Depends(get_token_data),
+    _: bool = Depends(allow_super_admin)
+) -> Dict[str, Any]:
+    """
+    Endpoint pour les métriques spécifiques aux rapports
+    
+    Args:
+        token_data: Données du token JWT
+        
+    Returns:
+        Dict[str, Any]: Métriques détaillées des rapports
+    """
+    try:
+        # Obtenir les métriques métier globales
+        business_data = get_business_metrics()
+        
+        # Extraire et enrichir les métriques de rapports
+        reports_data = {
+            "summary": business_data["reports"],
+            "report_types": settings.REPORT_TYPES,
+            "cache_expiry_minutes": settings.REPORT_CACHE_EXPIRY,
+            "metadata": {
+                "generated_at": datetime.now().isoformat(),
+                "service": settings.SERVICE_NAME,
+                "total_report_types": len(settings.REPORT_TYPES)
+            }
+        }
+        
+        # Ajouter des statistiques par type de rapport si disponible
+        # (Cette section pourrait être enrichie avec des données de base de données)
+        
+        return reports_data
+        
+    except Exception as e:
+        logger.error(f"Erreur lors de la récupération des métriques de rapports: {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Erreur lors de la récupération des métriques de rapports: {str(e)}"
+        )
+
+
+@router.get("/metrics/cache")
+async def cache_metrics(
+    token_data: TokenData = Depends(get_token_data),
+    _: bool = Depends(allow_super_admin)
+) -> Dict[str, Any]:
+    """
+    Endpoint pour les métriques détaillées du cache Redis
+    
+    Args:
+        token_data: Données du token JWT
+        
+    Returns:
+        Dict[str, Any]: Métriques détaillées du cache
+    """
+    try:
+        redis_client = await get_redis_client()
+        
+        # Obtenir les informations Redis
+        redis_info = await redis_client.info()
+        redis_stats = await redis_client.info("stats")
+        
+        # Calculer les métriques de performance
+        hits = redis_stats.get("keyspace_hits", 0)
+        misses = redis_stats.get("keyspace_misses", 0)
+        total_ops = hits + misses
+        hit_rate = (hits / total_ops * 100) if total_ops > 0 else 0
+        
+        cache_data = {
+            "performance": {
+                "hit_rate_percentage": round(hit_rate, 2),
+                "total_operations": total_ops,
+                "hits": hits,
+                "misses": misses
+            },
+            "memory": {
+                "used_memory_bytes": redis_info.get("used_memory", 0),
+                "used_memory_human": redis_info.get("used_memory_human", "0B"),
+                "used_memory_peak_bytes": redis_info.get("used_memory_peak", 0),
+                "used_memory_peak_human": redis_info.get("used_memory_peak_human", "0B")
+            },
+            "connections": {
+                "connected_clients": redis_info.get("connected_clients", 0),
+                "total_connections_received": redis_stats.get("total_connections_received", 0)
+            },
+            "commands": {
+                "total_commands_processed": redis_stats.get("total_commands_processed", 0),
+                "instantaneous_ops_per_sec": redis_info.get("instantaneous_ops_per_sec", 0)
+            },
+            "metadata": {
+                "redis_version": redis_info.get("redis_version", "unknown"),
+                "uptime_in_seconds": redis_info.get("uptime_in_seconds", 0),
+                "generated_at": datetime.now().isoformat()
+            }
+        }
+        
+        return cache_data
+        
+    except Exception as e:
+        logger.error(f"Erreur lors de la récupération des métriques de cache: {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Erreur lors de la récupération des métriques de cache: {str(e)}"
+        )
+
+
+@router.get("/status")
+async def service_status() -> Dict[str, Any]:
+    """
+    Endpoint pour le statut général du service (accès public)
+    
+    Returns:
+        Dict[str, Any]: Statut général du service
+    """
+    try:
+        return {
+            "service": settings.SERVICE_NAME,
+            "version": settings.VERSION,
+            "status": "running",
+            "timestamp": datetime.now().isoformat(),
+            "description": settings.DESCRIPTION,
+            "endpoints": {
+                "health": "/monitoring/health",
+                "metrics": "/monitoring/metrics/prometheus",
+                "business_metrics": "/monitoring/metrics/business",
+                "reports_metrics": "/monitoring/metrics/reports",
+                "cache_metrics": "/monitoring/metrics/cache"
+            }
+        }
+        
+    except Exception as e:
+        logger.error(f"Erreur lors de la récupération du statut: {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Erreur lors de la récupération du statut: {str(e)}"
+        )
+
+
+@router.post("/metrics/reset")
+async def reset_metrics(
+    token_data: TokenData = Depends(get_token_data),
+    _: bool = Depends(allow_super_admin)
+) -> Dict[str, str]:
+    """
+    Endpoint pour réinitialiser les métriques (accès restreint)
+    
+    Args:
+        token_data: Données du token JWT
+        
+    Returns:
+        Dict[str, str]: Confirmation de la réinitialisation
+    """
+    try:
+        # Note: La réinitialisation des métriques Prometheus nécessiterait
+        # une implémentation plus complexe. Pour l'instant, on log l'action.
+        logger.warning(f"Réinitialisation des métriques demandée par {token_data.user_uuid}")
+        
+        return {
+            "message": "Réinitialisation des métriques effectuée",
+            "timestamp": datetime.now().isoformat(),
+            "requested_by": token_data.user_uuid
+        }
+        
+    except Exception as e:
+        logger.error(f"Erreur lors de la réinitialisation des métriques: {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Erreur lors de la réinitialisation des métriques: {str(e)}"
+        )

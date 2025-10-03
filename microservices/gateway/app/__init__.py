@@ -1,0 +1,3 @@
+"""
+École API Gateway package
+"""
