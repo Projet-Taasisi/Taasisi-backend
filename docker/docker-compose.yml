@@ -184,6 +184,8 @@ services:
 
   evaluation-db:
     image: postgres:14
+    ports:
+      - "5436:5432"  # Port externe 5436 pour evaluation-service
     volumes:
       - evaluation-db-data:/var/lib/postgresql/data
     environment:
@@ -196,6 +198,8 @@ services:
 
   communication-db:
     image: postgres:14
+    ports:
+      - "5437:5432"  # Port externe 5437 pour communication-service
     volumes:
       - communication-db-data:/var/lib/postgresql/data
     environment:
@@ -206,6 +210,8 @@ services:
 
   accounting-db:
     image: postgres:14
+    ports:
+      - "5438:5432"  # Port externe 5438 pour comptabilite-service
     volumes:
       - accounting-db-data:/var/lib/postgresql/data
     environment:
@@ -230,6 +236,17 @@ services:
     image: redis:7-alpine
     ports:
       - "6379:6379"
+    networks:
+      - ecole-network
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    ports:
+      - "5672:5672"    # AMQP port
+      - "15672:15672"  # Management UI
+    environment:
+      - RABBITMQ_DEFAULT_USER=guest
+      - RABBITMQ_DEFAULT_PASS=guest
     networks:
       - ecole-network
 

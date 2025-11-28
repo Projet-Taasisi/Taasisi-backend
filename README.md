@@ -65,12 +65,22 @@ Chaque service supporte le multi-tenant avec isolation par schéma PostgreSQL, p
 
 ## 🛠️ Setup Local
 
+### 🪟 Utilisateurs Windows
+**Le projet est 100% compatible Windows !** Consultez la documentation dédiée :
+- **[Guide Windows Complet](WINDOWS_SETUP.md)** - Installation et configuration détaillées
+- **[Quick Start Windows](demarrage_rapide/QUICK_START_WINDOWS.md)** - Démarrage rapide en 2 minutes
+
+```powershell
+# Démarrage rapide Windows
+.\scripts\start-docker.ps1
+```
+
 ### Prérequis
 - **Docker** & **Docker Compose** v2+
 - **Python** 3.9+ (pour développement local)
 - **Git** 2.30+
 
-### Installation rapide
+### Installation rapide (Linux/Mac)
 ```bash
 # 1. Cloner le repository
 git clone https://github.com/GuelorKasereka/Projet-Taasisi.git
@@ -91,12 +101,28 @@ curl http://localhost:8002/health  # School Service
 ```
 
 ### Développement local (optionnel)
+
+**Linux/Mac :**
 ```bash
 # Créer environnement virtuel Python
 cd backend
 python -m venv .venv
-source .venv/bin/activate  # Linux/Mac
-# .venv\Scripts\activate   # Windows
+source .venv/bin/activate
+
+# Installer dépendances
+pip install -r requirements.txt
+pip install -r requirements-dev.txt
+
+# Configurer pre-commit hooks
+pre-commit install
+```
+
+**Windows (PowerShell) :**
+```powershell
+# Créer environnement virtuel Python
+cd backend
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 
 # Installer dépendances
 pip install -r requirements.txt

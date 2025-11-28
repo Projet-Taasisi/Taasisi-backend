@@ -26,6 +26,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copie du code source
 COPY . .
 
+# Création du dossier logs
+RUN mkdir -p /app/logs
+
 # Script d'entrée pour les migrations
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
