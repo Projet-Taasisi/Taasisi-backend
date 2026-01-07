@@ -25,8 +25,15 @@ from app.api.api_v1.endpoints import user_school_links
 from app.core.config import settings
 from app.core.security import validate_jwt_token, validate_tenant_access, SecurityError
 from app.db.database import Base, engine
-from app.middleware.rate_limiting import RateLimitMiddleware, init_rate_limiter, close_rate_limiter
-from app.utils.performance import init_performance_optimizations, cleanup_performance_resources
+from app.middleware.rate_limiting import (
+    RateLimitMiddleware,
+    init_rate_limiter,
+    close_rate_limiter,
+)
+from app.utils.performance import (
+    init_performance_optimizations,
+    cleanup_performance_resources,
+)
 
 # Configuration du logging
 logging.basicConfig(
@@ -39,13 +46,14 @@ logger = logging.getLogger(__name__)
 # recommandé.
 Base.metadata.create_all(bind=engine)
 
+
 # Gestionnaire de cycle de vie de l'application
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Gestionnaire de cycle de vie de l'application"""
     # Démarrage
     logger.info("Démarrage du service de gestion des écoles...")
-    
+
     try:
         # Initialisation du cache Redis
         redis = aioredis.from_url(
@@ -54,33 +62,32 @@ async def lifespan(app: FastAPI):
             decode_responses=True,
         )
         await redis.ping()
-        FastAPICache.init(
-            RedisBackend(redis), prefix="fastapi-cache"
-        )
+        FastAPICache.init(RedisBackend(redis), prefix="fastapi-cache")
         logger.info("Connexion à Redis réussie et cache initialisé.")
     except Exception as e:
         logger.error(f"Erreur de connexion à Redis: {e}")
-    
+
     # Initialiser le rate limiter
     await init_rate_limiter()
-    
+
     # Initialiser les optimisations de performance
     await init_performance_optimizations()
-    
+
     logger.info("Service de gestion des écoles démarré avec succès")
-    
+
     yield
-    
+
     # Arrêt
     logger.info("Arrêt du service de gestion des écoles...")
-    
+
     # Fermer le rate limiter
     await close_rate_limiter()
-    
+
     # Nettoyer les ressources de performance
     await cleanup_performance_resources()
-    
+
     logger.info("Service de gestion des écoles arrêté")
+
 
 # Initialisation de l'application FastAPI
 app = FastAPI(
@@ -178,7 +185,8 @@ app = FastAPI(
 
 # Configuration sécurisée des CORS
 allowed_origins = [
-    origin.strip() for origin in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",")
+    origin.strip()
+    for origin in os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",")
     if origin.strip() and origin.strip() != "*"
 ]
 
@@ -188,74 +196,77 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH"],
     allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
-    expose_headers=["X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset"]
+    expose_headers=["X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset"],
 )
 
 # Middleware de rate limiting
 app.add_middleware(RateLimitMiddleware)
+
 
 # Middleware de sécurité
 @app.middleware("http")
 async def security_middleware(request: Request, call_next):
     """Middleware de sécurité avec validation JWT et headers sécurisés"""
     response = None
-    
+
     try:
         # Endpoints publics (pas d'authentification requise)
         public_endpoints = ["/", "/health", "/docs", "/openapi.json", "/redoc"]
-        
+
         if request.url.path not in public_endpoints:
             # Vérifier la présence du token d'authentification
             auth_header = request.headers.get("Authorization")
             if not auth_header or not auth_header.startswith("Bearer "):
                 return JSONResponse(
                     status_code=401,
-                    content={"detail": "Token d'authentification requis"}
+                    content={"detail": "Token d'authentification requis"},
                 )
-            
+
             # Extraire et valider le token
             token = auth_header.split(" ")[1]
             try:
                 token_data = validate_jwt_token(token)
                 tenant_id = validate_tenant_access(token_data)
-                
+
                 # Ajouter les informations d'authentification à la requête
                 request.state.user = token_data
                 request.state.tenant_id = tenant_id
-                
+
             except SecurityError as e:
                 return JSONResponse(
                     status_code=401,
-                    content={"detail": f"Authentification échouée: {str(e)}"}
+                    content={"detail": f"Authentification échouée: {str(e)}"},
                 )
-        
+
         # Traiter la requête
         response = await call_next(request)
-        
+
     except HTTPException as e:
-        return JSONResponse(
-            status_code=e.status_code,
-            content={"detail": e.detail}
-        )
+        return JSONResponse(status_code=e.status_code, content={"detail": e.detail})
     except Exception as e:
         logger.error(f"Erreur middleware sécurité: {e}")
         return JSONResponse(
-            status_code=500,
-            content={"detail": "Erreur interne du serveur"}
+            status_code=500, content={"detail": "Erreur interne du serveur"}
         )
-    
+
     # Ajouter les headers de sécurité
     if response:
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["X-XSS-Protection"] = "1; mode=block"
-        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-        response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'"
+        response.headers["Strict-Transport-Security"] = (
+            "max-age=31536000; includeSubDomains"
+        )
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'"
+        )
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    
+
     return response
 
+
 # --- Endpoints de base ---
+
 
 @app.get("/", tags=["Monitoring"])
 async def root():
@@ -266,6 +277,7 @@ async def root():
         "version": "1.0.0",
     }
 
+
 @app.get("/health", tags=["Monitoring"])
 async def health_check():
     """Vérifie l'état de santé complet du service et de ses dépendances."""
@@ -273,59 +285,67 @@ async def health_check():
     from sqlalchemy import text
     import redis.asyncio as redis
     import aio_pika
-    
+
     health_status = {
         "service": "School Service",
         "version": "1.0.0",
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "overall_status": "healthy",
-        "checks": {}
+        "checks": {},
     }
     is_healthy = True
-    
-    # Vérification de la base de données
+
+    # Vérification de la base de données (synchrone)
     try:
-        async with get_async_db_session() as db:
-            await db.execute(text("SELECT 1"))
-        health_status["checks"]["database"] = {"status": "healthy"}
+        from app.db.database import SessionLocal
+
+        db = SessionLocal()
+        try:
+            db.execute(text("SELECT 1"))
+            health_status["checks"]["database"] = {"status": "healthy"}
+        finally:
+            db.close()
     except Exception as e:
         health_status["checks"]["database"] = {
             "status": "unhealthy",
-            "details": f"Erreur de connexion à la base de données: {str(e)}"
+            "details": f"Erreur de connexion à la base de données: {str(e)}",
         }
         is_healthy = False
-    
+
     # Vérification de Redis
     try:
         redis_url = os.getenv("REDIS_URL", "redis://redis:6379/1")
-        redis_client = redis.from_url(redis_url, encoding="utf-8", decode_responses=True)
+        redis_client = redis.from_url(
+            redis_url, encoding="utf-8", decode_responses=True
+        )
         await redis_client.ping()
         await redis_client.close()
         health_status["checks"]["redis"] = {"status": "healthy"}
     except Exception as e:
         health_status["checks"]["redis"] = {
             "status": "unhealthy",
-            "details": f"Erreur de connexion à Redis: {str(e)}"
+            "details": f"Erreur de connexion à Redis: {str(e)}",
         }
         is_healthy = False
-    
-    # Vérification de RabbitMQ
+
+    # Vérification de RabbitMQ (avec credentials corrects)
     try:
-        rabbitmq_url = os.getenv("RABBITMQ_URL", "amqp://admin:admin123@rabbitmq:5672/")
+        rabbitmq_url = os.getenv("RABBITMQ_URL", "amqp://guest:guest@rabbitmq:5672/")
         connection = await aio_pika.connect_robust(rabbitmq_url, timeout=5.0)
         await connection.close()
         health_status["checks"]["rabbitmq"] = {"status": "healthy"}
     except Exception as e:
         health_status["checks"]["rabbitmq"] = {
-            "status": "unhealthy", 
-            "details": f"Erreur de connexion à RabbitMQ: {str(e)}"
+            "status": "unhealthy",
+            "details": f"Erreur de connexion à RabbitMQ: {str(e)}",
         }
         is_healthy = False
-    
+
     if not is_healthy:
         health_status["overall_status"] = "unhealthy"
-    
+
     return health_status
+
 
 # --- Inclusion des routeurs de l'API ---
 app.include_router(ecoles.router, prefix="/api/ecoles", tags=["Écoles"])

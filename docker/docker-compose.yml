@@ -97,7 +97,7 @@ services:
       - auth-service
       - school-service
     environment:
-      - DATABASE_URL=postgresql://postgres:postgres@communication-db:5432/communication_db
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@communication-db:5432/communication_db
       - AUTH_SERVICE_URL=http://auth-service:8001
       - SCHOOL_SERVICE_URL=http://school-service:8002
       - TWILIO_ACCOUNT_SID=
