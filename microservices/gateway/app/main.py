@@ -1,6 +1,7 @@
 """
 Main application entry point for the API Gateway
 """
+
 import logging
 from fastapi import FastAPI
 from fastapi.openapi.docs import get_swagger_ui_html
@@ -17,11 +18,8 @@ from app.api import proxy, admin
 # Configure logging
 logging.basicConfig(
     level=getattr(logging, settings.LOG_LEVEL),
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.StreamHandler(),
-        logging.FileHandler("gateway.log")
-    ]
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    handlers=[logging.StreamHandler(), logging.FileHandler("gateway.log")],
 )
 logger = logging.getLogger(__name__)
 
@@ -46,6 +44,7 @@ setup_monitoring(app)
 app.include_router(proxy.router, prefix="/api")
 app.include_router(admin.router, prefix="/api")
 
+
 # Custom OpenAPI endpoint
 @app.get("/api/openapi.json", include_in_schema=False)
 async def get_open_api_endpoint():
@@ -58,6 +57,17 @@ async def get_open_api_endpoint():
     )
 
 
+# Root-level OpenAPI endpoint for standard tooling compatibility
+@app.get("/openapi.json", include_in_schema=False)
+async def get_root_openapi():
+    """Root-level OpenAPI schema for standard tooling compatibility"""
+    return get_openapi(
+        title=settings.APP_NAME,
+        version=settings.API_VERSION,
+        description="API Gateway for the School Management System",
+        routes=app.routes,
+    )
+
 
 # Custom Swagger UI
 @app.get("/api/docs", include_in_schema=False)
@@ -65,9 +75,8 @@ async def get_documentation():
     """Custom Swagger UI endpoint"""
     return get_swagger_ui_html(
         openapi_url="/api/openapi.json",
-        title=f"{settings.APP_NAME} - API Documentation"
+        title=f"{settings.APP_NAME} - API Documentation",
     )
-
 
 
 # Custom Redoc
@@ -75,11 +84,10 @@ async def get_documentation():
 async def get_redoc():
     """Custom Redoc endpoint"""
     from fastapi.openapi.docs import get_redoc_html
-    return get_redoc_html(
-        openapi_url="/api/openapi.json",
-        title=f"{settings.APP_NAME} - ReDoc"
-    )
 
+    return get_redoc_html(
+        openapi_url="/api/openapi.json", title=f"{settings.APP_NAME} - ReDoc"
+    )
 
 
 # Health check endpoint
@@ -89,9 +97,8 @@ async def health_check():
     return {
         "status": "healthy",
         "version": settings.API_VERSION,
-        "environment": settings.ENVIRONMENT
+        "environment": settings.ENVIRONMENT,
     }
-
 
 
 # Root endpoint redirect to API
@@ -99,28 +106,29 @@ async def health_check():
 async def root_redirect():
     """Redirect root to API"""
     from fastapi.responses import RedirectResponse
-    return RedirectResponse(url="/api")
 
+    return RedirectResponse(url="/api")
 
 
 # Startup event
 @app.on_event("startup")
 async def startup_event():
     """Run on application startup"""
-    logger.info(f"Starting API Gateway v{settings.API_VERSION} in {settings.ENVIRONMENT} mode")
-    
+    logger.info(
+        f"Starting API Gateway v{settings.API_VERSION} in {settings.ENVIRONMENT} mode"
+    )
+
     # Initialize redis client for both cache and rate limiting
     redis_url = settings.REDIS_URL
     logger.info(f"Connecting to Redis at {redis_url}")
-    
+
     # Initialize cache
     await setup_cache(redis_url=redis_url)
-    
+
     # Initialize rate limiter
     await setup_rate_limiter(redis_url=redis_url)
-    
-    logger.info("API Gateway startup complete")
 
+    logger.info("API Gateway startup complete")
 
 
 # Shutdown event
@@ -128,24 +136,23 @@ async def startup_event():
 async def shutdown_event():
     """Run on application shutdown"""
     logger.info("Shutting down API Gateway")
-    
+
     # Perform cleanup tasks
     if hasattr(settings, "REDIS_CLIENT") and settings.REDIS_CLIENT:
         logger.info("Closing Redis connection")
         settings.REDIS_CLIENT.close()
         await settings.REDIS_CLIENT.wait_closed()
-    
+
     # Close HTTP client
     from app.utils.proxy import close_http_client
+
     await close_http_client()
-    
+
     logger.info("Cleanup complete")
+
 
 # For direct execution
 if __name__ == "__main__":
     uvicorn.run(
-        "app.main:app",
-        host=settings.HOST,
-        port=settings.PORT,
-        reload=settings.DEBUG
+        "app.main:app", host=settings.HOST, port=settings.PORT, reload=settings.DEBUG
     )
