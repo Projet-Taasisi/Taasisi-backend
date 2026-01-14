@@ -37,6 +37,7 @@ class RoleEnum(enum.Enum):
     DIRECTEUR_DISCIPLINE = "directeur_discipline"
     SECRETAIRE = "secretaire"
     COMPTABLE = "comptable"
+    TITULAIRE = "titulaire"
     ENSEIGNANT = "enseignant"
     PARENT = "parent"
     ELEVE = "eleve"
