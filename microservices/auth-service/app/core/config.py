@@ -20,9 +20,7 @@ class Settings(BaseSettings):
 
     # Informations sur l'application
     PROJECT_NAME: str = "Auth Service"
-    PROJECT_DESCRIPTION: str = (
-        "Service d'authentification pour le projet École"
-    )
+    PROJECT_DESCRIPTION: str = "Service d'authentification pour le projet École"
     VERSION: str = "1.0.0"
     API_PREFIX: str = "/api"
     API_V1_STR: str = "/api/v1"
@@ -39,17 +37,13 @@ class Settings(BaseSettings):
     # Configuration CORS
     CORS_ORIGINS: List[str] = [
         origin.strip()
-        for origin in os.getenv(
-            "CORS_ORIGINS", "http://localhost:3000"
-        ).split(",")
+        for origin in os.getenv("CORS_ORIGINS", "http://localhost:3000").split(",")
     ]
 
     # Configuration de la base de données
     DATABASE_URL: str = os.getenv(
         "DATABASE_URL",
-        (
-            "postgresql+asyncpg://postgres:auth_password@localhost:5432/auth_db"
-        ),
+        ("postgresql+asyncpg://postgres:auth_password@localhost:5432/auth_db"),
     )
 
     # Paramètres de logging SQL
@@ -66,10 +60,13 @@ class Settings(BaseSettings):
     )
     JWT_ALGORITHM: str = os.getenv("JWT_ALGORITHM", "HS256")
     JWT_EXPIRATION_MINUTES: int = int(os.getenv("JWT_EXPIRATION_MINUTES", "60"))
+    REFRESH_TOKEN_EXPIRE_DAYS: int = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7"))
 
     # Configuration Firebase
     FIREBASE_PROJECT_ID: str = os.getenv("FIREBASE_PROJECT_ID", "")
-    GOOGLE_APPLICATION_CREDENTIALS: str = os.getenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+    GOOGLE_APPLICATION_CREDENTIALS: str = os.getenv(
+        "GOOGLE_APPLICATION_CREDENTIALS", ""
+    )
 
     # Configuration Redis pour le cache et les OTP
     REDIS_URL: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")
@@ -90,9 +87,7 @@ class Settings(BaseSettings):
 
     # URLs des autres services
     GATEWAY_URL: str = os.getenv("GATEWAY_URL", "http://localhost:8000")
-    SCHOOL_SERVICE_URL: str = os.getenv(
-        "SCHOOL_SERVICE_URL", "http://localhost:8002"
-    )
+    SCHOOL_SERVICE_URL: str = os.getenv("SCHOOL_SERVICE_URL", "http://localhost:8002")
     ACADEMIC_SERVICE_URL: str = os.getenv(
         "ACADEMIC_SERVICE_URL", "http://localhost:8003"
     )
