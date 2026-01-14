@@ -21,7 +21,8 @@ try {
         exit 1
     }
     Write-Host "   Docker est operationnel" -ForegroundColor Green
-} catch {
+}
+catch {
     Write-Host "[ERREUR] Docker n'est pas installe ou accessible" -ForegroundColor Red
     exit 1
 }
@@ -45,13 +46,13 @@ Start-Sleep -Seconds 15
 Write-Host "   Verification des services d'infrastructure..." -ForegroundColor Yellow
 $infraReady = $true
 $checks = @(
-    @{Name="PostgreSQL Auth"; Port=5433},
-    @{Name="PostgreSQL School"; Port=5434},
-    @{Name="PostgreSQL Evaluation"; Port=5436},
-    @{Name="PostgreSQL Communication"; Port=5437},
-    @{Name="PostgreSQL Accounting"; Port=5438},
-    @{Name="PostgreSQL Reporting"; Port=5435},
-    @{Name="Redis"; Port=6379}
+    @{Name = "PostgreSQL Auth"; Port = 5433 },
+    @{Name = "PostgreSQL School"; Port = 5434 },
+    @{Name = "PostgreSQL Evaluation"; Port = 5436 },
+    @{Name = "PostgreSQL Communication"; Port = 5437 },
+    @{Name = "PostgreSQL Accounting"; Port = 5438 },
+    @{Name = "PostgreSQL Reporting"; Port = 5435 },
+    @{Name = "Redis"; Port = 6300 }
 )
 
 foreach ($check in $checks) {
@@ -60,7 +61,8 @@ foreach ($check in $checks) {
         $connection.Connect("localhost", $check.Port)
         $connection.Close()
         Write-Host "   [OK] $($check.Name) (port $($check.Port))" -ForegroundColor Green
-    } catch {
+    }
+    catch {
         Write-Host "   [FAIL] $($check.Name) (port $($check.Port))" -ForegroundColor Red
         $infraReady = $false
     }
@@ -78,48 +80,48 @@ Write-Host "[3/3] Demarrage des services Python..." -ForegroundColor Yellow
 # Configuration des services avec leurs URLs de base de donnees
 $services = @(
     @{
-        Name = "Auth"
-        Port = 8001
-        Path = "$BackendPath\microservices\auth-service"
-        DbUrl = "postgresql://postgres:postgres@localhost:5433/auth_db"
-        RedisUrl = "redis://localhost:6379/0"
+        Name     = "Auth"
+        Port     = 8001
+        Path     = "$BackendPath\microservices\auth-service"
+        DbUrl    = "postgresql://postgres:postgres@localhost:5433/auth_db"
+        RedisUrl = "redis://localhost:6300/0"
     },
     @{
-        Name = "School"
-        Port = 8002
-        Path = "$BackendPath\microservices\school-service"
-        DbUrl = "postgresql://postgres:postgres@localhost:5434/school_db"
-        RedisUrl = "redis://localhost:6379/1"
+        Name     = "School"
+        Port     = 8002
+        Path     = "$BackendPath\microservices\school-service"
+        DbUrl    = "postgresql://postgres:postgres@localhost:5434/school_db"
+        RedisUrl = "redis://localhost:6300/1"
     },
     @{
-        Name = "Evaluation"
-        Port = 8004
-        Path = "$BackendPath\microservices\evaluation-service"
+        Name  = "Evaluation"
+        Port  = 8004
+        Path  = "$BackendPath\microservices\evaluation-service"
         DbUrl = "postgresql://postgres:postgres@localhost:5436/evaluation_db"
     },
     @{
-        Name = "Communication"
-        Port = 8006
-        Path = "$BackendPath\microservices\communication-service"
+        Name  = "Communication"
+        Port  = 8006
+        Path  = "$BackendPath\microservices\communication-service"
         DbUrl = "postgresql://postgres:postgres@localhost:5437/communication_db"
     },
     @{
-        Name = "Comptabilite"
-        Port = 8007
-        Path = "$BackendPath\microservices\comptabilite-service"
+        Name  = "Comptabilite"
+        Port  = 8007
+        Path  = "$BackendPath\microservices\comptabilite-service"
         DbUrl = "postgresql://postgres:postgres@localhost:5438/accounting_db"
     },
     @{
-        Name = "Reporting"
-        Port = 8009
-        Path = "$BackendPath\microservices\reporting-service"
-        DbUrl = "postgresql+asyncpg://postgres:postgres@localhost:5435/reporting_db"
-        RedisUrl = "redis://localhost:6379/2"
+        Name     = "Reporting"
+        Port     = 8009
+        Path     = "$BackendPath\microservices\reporting-service"
+        DbUrl    = "postgresql+asyncpg://postgres:postgres@localhost:5435/reporting_db"
+        RedisUrl = "redis://localhost:6300/2"
     },
     @{
-        Name = "Gateway"
-        Port = 8000
-        Path = "$BackendPath\microservices\gateway"
+        Name  = "Gateway"
+        Port  = 8000
+        Path  = "$BackendPath\microservices\gateway"
         DbUrl = ""
     }
 )

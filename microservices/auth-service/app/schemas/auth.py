@@ -3,7 +3,7 @@ Schémas pour l'authentification et la gestion des jetons.
 """
 
 from datetime import datetime
-from typing import Optional
+from typing import Optional, Union
 from uuid import UUID
 
 from pydantic import BaseModel, EmailStr, validator
@@ -24,9 +24,14 @@ class Jeton(BaseModel):
 class ChargeUtileJeton(BaseModel):
     """Schéma pour le contenu de la charge utile JWT."""
 
-    sub: UUID  # Le sujet du jeton (UUID de l'utilisateur)
+    sub: str  # Le sujet du jeton (UUID de l'utilisateur converts to string for JWT)
+    user_id: str  # Alias pour sub requis par EnhancedSecurityMiddleware
+    username: str  # Nom d'utilisateur
+    roles: list[str]  # Liste des noms de rôles
     tenant_id: Optional[str] = None
-    exp: datetime
+    exp: Union[datetime, int]
+    iat: Optional[Union[datetime, int, float]] = None  # Issued At
+    nbf: Optional[Union[datetime, int, float]] = None  # Not Before
     jti: str  # ID du JWT, pour la révocation
     type: str  # Type de jeton (par exemple, 'access' ou 'refresh')
 
@@ -65,10 +70,7 @@ class ConfirmationReinitialisationMotDePasse(BaseModel):
 
     @validator("confirmation_mot_de_passe")
     def les_mots_de_passe_correspondent(cls, v, values):
-        if (
-            "nouveau_mot_de_passe" in values
-            and v != values["nouveau_mot_de_passe"]
-        ):
+        if "nouveau_mot_de_passe" in values and v != values["nouveau_mot_de_passe"]:
             raise ValueError("Les mots de passe ne correspondent pas")
         return v
 
@@ -82,9 +84,6 @@ class RequeteChangementMotDePasse(BaseModel):
 
     @validator("confirmation_mot_de_passe")
     def les_mots_de_passe_correspondent(cls, v, values):
-        if (
-            "nouveau_mot_de_passe" in values
-            and v != values["nouveau_mot_de_passe"]
-        ):
+        if "nouveau_mot_de_passe" in values and v != values["nouveau_mot_de_passe"]:
             raise ValueError("Les mots de passe ne correspondent pas")
         return v
