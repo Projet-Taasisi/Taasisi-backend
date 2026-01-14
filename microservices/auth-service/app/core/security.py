@@ -16,7 +16,7 @@ from ..schemas.auth import ChargeUtileJeton
 
 # Configuration
 logger = logging.getLogger(__name__)
-contexte_mdp = CryptContext(schemes=["bcrypt"], deprecated="auto")
+contexte_mdp = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="connexion/mot-de-passe")
 
 # Exceptions
@@ -26,19 +26,36 @@ EXCEPTION_IDENTIFIANTS_INVALIDES = HTTPException(
     headers={"WWW-Authenticate": "Bearer"},
 )
 
+
 # Fonctions de mot de passe
 def verifier_mot_de_passe(mot_de_passe_clair: str, mot_de_passe_hashe: str) -> bool:
     """Vérifie un mot de passe par rapport à un hash."""
     return contexte_mdp.verify(mot_de_passe_clair, mot_de_passe_hashe)
 
+
 def get_password_hash(mot_de_passe: str) -> str:
     """Hashe un mot de passe pour le stockage."""
     return contexte_mdp.hash(mot_de_passe)
 
+
 # Fonctions de jeton
 def creer_jeton(payload: dict) -> str:
     """Crée un nouveau jeton JWT à partir d'une charge utile."""
-    return jwt.encode(payload, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+    à_encoder = payload.copy()
+
+    # Ajouter iat et nbf si manquants ou None (requis par EnhancedSecurityMiddleware)
+    from datetime import datetime, timezone
+
+    now = int(datetime.now(timezone.utc).timestamp())
+    if not à_encoder.get("iat"):
+        à_encoder["iat"] = now
+    if not à_encoder.get("nbf"):
+        à_encoder["nbf"] = now
+
+    return jwt.encode(
+        à_encoder, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM
+    )
+
 
 def decode_token(token: str) -> Optional[ChargeUtileJeton]:
     """Décode un jeton JWT et retourne la charge utile si valide."""

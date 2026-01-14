@@ -30,8 +30,11 @@ async def init_roles(db: AsyncSession) -> None:
 
     # Définir les rôles et leurs descriptions
     roles_data = [
-        (RoleEnum.SUPER_ADMIN, "Administrateur global du système avec accès complet"),
-        (RoleEnum.ADMIN, "Administrateur d'une école spécifique"),
+        (
+            RoleEnum.SUPER_ADMINISTRATEUR,
+            "Administrateur global du système avec accès complet",
+        ),
+        (RoleEnum.ADMINISTRATEUR, "Administrateur d'une école spécifique"),
         (RoleEnum.PREFET, "Supervise les enseignants et suit leurs prestations"),
         (
             RoleEnum.DIRECTEUR_ETUDES,
@@ -52,23 +55,21 @@ async def init_roles(db: AsyncSession) -> None:
         (RoleEnum.ELEVE, "Élève de l'établissement"),
     ]
 
-    # Utilisation d'une transaction asynchrone explicite
-    async with db.begin():
-        # Créer ou mettre à jour chaque rôle
-        for role_enum, description in roles_data:
-            # Vérifier si le rôle existe déjà avec syntaxe async
-            result = await db.execute(select(Role).where(Role.nom == role_enum))
-            role = result.scalars().first()
+    # Créer ou mettre à jour chaque rôle
+    for role_enum, description in roles_data:
+        # Vérifier si le rôle existe déjà avec syntaxe async
+        result = await db.execute(select(Role).where(Role.nom == role_enum))
+        role = result.scalars().first()
 
-            if role:
-                # Mettre à jour la description si le rôle existe
-                role.description = description
-            else:
-                # Créer un nouveau rôle
-                new_role = Role(nom=role_enum, description=description)
-                db.add(new_role)
+        if role:
+            # Mettre à jour la description si le rôle existe
+            role.description = description
+        else:
+            # Créer un nouveau rôle
+            new_role = Role(nom=role_enum, description=description)
+            db.add(new_role)
 
-    logger.info("Rôles par défaut initialisés avec succès.")
+    logger.info("Rôles par défaut initialisés.")
 
 
 @measure_execution_time(operation_name="create_default_super_admin", log_level="INFO")
@@ -93,14 +94,16 @@ async def create_default_super_admin(
     logger.info("Vérification du super administrateur par défaut...")
 
     # Vérifier si un super admin existe déjà
-    role_result = await db.execute(select(Role).where(Role.nom == RoleEnum.SUPER_ADMIN))
+    role_result = await db.execute(
+        select(Role).where(Role.nom == RoleEnum.SUPER_ADMINISTRATEUR)
+    )
     super_admin_role = role_result.scalars().first()
 
     if not super_admin_role:
         logger.warning("Rôle Super Admin non trouvé. Initialisation des rôles d'abord.")
         await init_roles(db)
         role_result = await db.execute(
-            select(Role).where(Role.nom == RoleEnum.SUPER_ADMIN)
+            select(Role).where(Role.nom == RoleEnum.SUPER_ADMINISTRATEUR)
         )
         super_admin_role = role_result.scalars().first()
 
@@ -112,7 +115,7 @@ async def create_default_super_admin(
         select(Utilisateur)
         .options(selectinload(Utilisateur.roles))
         .join(Utilisateur.roles)
-        .where(Role.nom == RoleEnum.SUPER_ADMIN)
+        .where(Role.nom == RoleEnum.SUPER_ADMINISTRATEUR)
     )
     existing_super_admin = user_result.scalars().first()
 
@@ -129,26 +132,20 @@ async def create_default_super_admin(
 
     hashed_password = get_password_hash(password)
 
-    async with db.begin():
-        new_super_admin = Utilisateur(
-            nom_utilisateur=username,
-            email=email,
-            mot_de_passe_hash=hashed_password,
-            nom_complet="Administrateur Système",
-            statut=StatutUtilisateurEnum.ACTIF,
-            est_actif=True,
-        )
+    new_super_admin = Utilisateur(
+        nom_utilisateur=username,
+        email=email,
+        mot_de_passe_hash=hashed_password,
+        nom_complet="Administrateur Système",
+        statut=StatutUtilisateurEnum.ACTIF,
+        est_actif=True,
+        roles=[super_admin_role],  # Accès direct lors de l'initialisation
+    )
 
-        db.add(new_super_admin)
-        await db.flush()  # Pour obtenir l'ID généré
+    db.add(new_super_admin)
+    await db.flush()  # Pour obtenir l'ID généré
 
-        # Attribuer le rôle de super admin
-        new_super_admin.roles.append(super_admin_role)
-
-    # Rafraîchir l'objet pour obtenir toutes les relations
-    await db.refresh(new_super_admin)
-
-    logger.info(f"Super administrateur créé avec succès: {username}")
+    logger.info(f"Super administrateur créé dans la session: {username}")
     return new_super_admin
 
 
@@ -170,22 +167,35 @@ async def init_default_data(db: AsyncSession) -> None:
             tables_exist = True
         except Exception:
             tables_exist = False
-            logger.warning(
-                "Les tables n'existent pas encore. Utiliser les migrations Alembic."
-            )
-            return
+            logger.warning("Les tables n'existent pas encore. Création des tables...")
+            try:
+                # Créer les tables au démarrage si elles manquent
+                from ..models.user import Base
+
+                engine = db.get_bind()
+                async with engine.begin() as conn:
+
+                    def create_all(sync_conn):
+                        Base.metadata.create_all(sync_conn)
+
+                    await conn.run_sync(create_all)
+                tables_exist = True
+                logger.info("Tables créées avec succès.")
+            except Exception as e:
+                logger.error(f"Erreur lors de la création automatique des tables: {e}")
+                return
 
         if tables_exist:
-            # Initialiser les rôles
+            # Initialiser les rôles et le super admin
             await init_roles(db)
-
-            # Créer le super administrateur par défaut
             await create_default_super_admin(db)
 
+            # Commit unique pour toute l'initialisation
+            await db.commit()
             logger.info("Données par défaut initialisées avec succès.")
     except Exception as e:
         logger.error(
             f"Erreur lors de l'initialisation des données par défaut: {str(e)}"
         )
-        # Le rollback est géré automatiquement par le context manager
+        await db.rollback()
         raise
