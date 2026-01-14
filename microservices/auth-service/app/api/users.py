@@ -19,7 +19,7 @@ from sqlalchemy.orm import selectinload
 
 from ..core.messaging import publish_event
 from ..core.metrics import measure_execution_time
-from ..db.session import get_db_session as get_db
+from ..db.session import get_db
 from ..models.user import (
     Role,
     RoleEnum,
@@ -60,24 +60,21 @@ async def get_current_user(
 
     """
     payload = decode_token(token)
-    username = payload.get("sub")
 
-    if username is None:
-        logger.warning(
-            "Token d'authentification invalide - 'sub' manquant",
-            extra={"payload_keys": list(payload.keys()) if payload else []},
-        )
+    if payload is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token d'authentification invalide",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    username = payload.sub
+
     # Utilisation d'une requête asynchrone
     result = await db.execute(
         select(Utilisateur)
         .options(selectinload(Utilisateur.roles), selectinload(Utilisateur.ecoles))
-        .filter(Utilisateur.nom_utilisateur == username)
+        .filter(Utilisateur.uuid == username)
     )
     user = result.scalar_one_or_none()
 
@@ -229,6 +226,30 @@ async def get_users(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Erreur interne du serveur.",
         )
+
+
+# Récupérer le profil de l'utilisateur actuel
+@router.get("/me")
+@measure_execution_time(operation_name="get_user_me_endpoint", log_level="INFO")
+async def get_user_me(
+    current_user: Annotated[Utilisateur, Depends(get_current_user)],
+) -> SchemaUtilisateur:
+    """Récupérer le profil de l'utilisateur actuellement connecté.
+
+    Args:
+        current_user: L'utilisateur actuel authentifié via token.
+
+    Returns:
+        SchemaUtilisateur: Le profil complet de l'utilisateur actuel.
+
+    """
+    logger.info(
+        "Récupération du profil /me par l'utilisateur %s (ID: %s).",
+        current_user.nom_utilisateur,
+        current_user.id,
+        extra={"requesting_user_id": current_user.id},
+    )
+    return current_user
 
 
 @router.get("/{user_id}", response_model=SchemaUtilisateur)
@@ -589,27 +610,3 @@ async def remove_user_from_school(
         )
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-
-# Récupérer le profil de l'utilisateur actuel
-@router.get("/me")
-@measure_execution_time(operation_name="get_user_me_endpoint", log_level="INFO")
-async def get_user_me(
-    current_user: Annotated[Utilisateur, Depends(get_current_user)],
-) -> SchemaUtilisateur:
-    """Récupérer le profil de l'utilisateur actuellement connecté.
-
-    Args:
-        current_user: L'utilisateur actuel authentifié via token.
-
-    Returns:
-        SchemaUtilisateur: Le profil complet de l'utilisateur actuel.
-
-    """
-    logger.info(
-        "Récupération du profil /me par l'utilisateur %s (ID: %s).",
-        current_user.nom_utilisateur,
-        current_user.id,
-        extra={"requesting_user_id": current_user.id},
-    )
-    return current_user

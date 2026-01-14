@@ -16,6 +16,7 @@ from typing import Union, Optional
 # 2. IMPORTS TIERS
 # ==============================================================================
 from fastapi import APIRouter, Depends, HTTPException, status
+from jose import JWTError, jwt
 
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -47,6 +48,7 @@ from ..schemas.user import (
     SchemaUtilisateur,
     UtilisateurCreationMotDePasse,
     UtilisateurCreationTelephone,
+    UtilisateurPublic,
 )
 from ..models.user import Role, RoleEnum
 
@@ -78,9 +80,18 @@ async def authentifier_utilisateur_par_mot_de_passe(
         L'objet Utilisateur si l'authentification réussit, sinon None.
     """
     try:
-        stmt = select(Utilisateur).where(
-            Utilisateur.nom_utilisateur == email_or_phone
-            or Utilisateur.numero_telephone == email_or_phone
+        from sqlalchemy import or_
+
+        stmt = (
+            select(Utilisateur)
+            .where(
+                or_(
+                    Utilisateur.nom_utilisateur == email_or_phone,
+                    Utilisateur.email == email_or_phone,
+                    Utilisateur.numero_telephone == email_or_phone,
+                )
+            )
+            .options(selectinload(Utilisateur.roles))
         )
         result = await db.execute(stmt)
         utilisateur = result.scalars().first()
@@ -101,9 +112,7 @@ async def authentifier_utilisateur_par_mot_de_passe(
             )
             return None
 
-        logger.info(
-            "Utilisateur '%s' authentifié avec succès.", email_or_phone
-        )
+        logger.info("Utilisateur '%s' authentifié avec succès.", email_or_phone)
         return utilisateur
 
     except Exception:
@@ -118,9 +127,7 @@ async def obtenir_utilisateur_par_telephone(
     db: AsyncSession, numero_telephone: str, tenant_id: str
 ) -> Optional[Utilisateur]:
     """Récupère un utilisateur par son numéro de téléphone."""
-    stmt = select(Utilisateur).where(
-        Utilisateur.numero_telephone == numero_telephone
-    )
+    stmt = select(Utilisateur).where(Utilisateur.numero_telephone == numero_telephone)
     result = await db.execute(stmt)
     utilisateur = result.scalars().first()
 
@@ -226,10 +233,7 @@ async def get_or_create_user_by_phone(
 
 # 4. GESTION DES JETONS
 # =============================================================================
-@measure_execution_time(operation_name="creer_jeton")
-def creer_jeton(payload: dict) -> str:
-    """Crée un nouveau jeton JWT à partir d'une charge utile."""
-    return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+# La fonction creer_jeton est importée depuis ..core.security
 
 
 @measure_execution_time(operation_name="creer_jeton_actualisation")
@@ -246,26 +250,27 @@ async def creer_jeton_actualisation(
     )
     jti = secrets.token_urlsafe(32)
 
-    payload = ChargeUtileJeton(
+    charge_utile = ChargeUtileJeton(
         sub=str(utilisateur.uuid),
+        user_id=str(utilisateur.uuid),
+        username=utilisateur.nom_utilisateur or str(utilisateur.uuid),
+        roles=[r.nom.value for r in utilisateur.roles],
         tenant_id=tenant_id,
-        exp=date_expiration,
+        exp=int(date_expiration.timestamp()),
         jti=jti,
         type="refresh",
-    ).dict()
+    )
+    jeton_valeur = creer_jeton(payload=charge_utile.model_dump())
 
-    jeton_encode = creer_jeton(payload)
-
+    print(f"DEBUG: Creating JetonActualisation for user {utilisateur.id}")
     db_jeton_actualisation = JetonActualisation(
         utilisateur_id=utilisateur.id,
-        jeton=jeton_encode,
-        jti=jti,
-        date_expiration=date_expiration,
-        tenant_id=tenant_id,
+        jeton=jeton_valeur,
+        expire_le=date_expiration,
     )
     db.add(db_jeton_actualisation)
 
-    return db_jeton_actualisation, jeton_encode
+    return db_jeton_actualisation, jeton_valeur
 
 
 @measure_execution_time(operation_name="get_current_user")
@@ -292,8 +297,8 @@ async def obtenir_utilisateur_actuel(
 
     stmt = (
         select(Utilisateur)
-        .options(selectinload(Utilisateur.role))
         .where(Utilisateur.uuid == donnees_jeton.sub)
+        .options(selectinload(Utilisateur.roles))
     )
     result = await db.execute(stmt)
     utilisateur = result.scalars().first()
@@ -328,9 +333,7 @@ async def obtenir_admin_actif_actuel(
 ) -> Utilisateur:
     """Vérifie si l'utilisateur actuel est admin ou superadmin."""
     roles = {role.nom for role in utilisateur_actuel.roles}
-    if not {RoleEnum.ADMINISTRATEUR, RoleEnum.SUPER_ADMINISTRATEUR}.intersection(
-        roles
-    ):
+    if not {RoleEnum.ADMINISTRATEUR, RoleEnum.SUPER_ADMINISTRATEUR}.intersection(roles):
         logger.warning(
             "Accès non-admin refusé à la route.",
             extra={
@@ -419,15 +422,18 @@ async def connexion_par_mot_de_passe(
         minutes=settings.JWT_EXPIRATION_MINUTES
     )
     charge_utile_acces = ChargeUtileJeton(
-        sub=utilisateur.uuid,
+        sub=str(utilisateur.uuid),
+        user_id=str(utilisateur.uuid),
+        username=utilisateur.nom_utilisateur or str(utilisateur.uuid),
+        roles=[r.nom.value for r in utilisateur.roles],
         tenant_id=tenant_id,
-        exp=expiration_acces,
+        exp=int(expiration_acces.timestamp()),
         jti=jti_acces,
         type="access",
     )
-    jeton_acces = creer_jeton(payload=charge_utile_acces.dict())
+    jeton_acces = creer_jeton(payload=charge_utile_acces.model_dump())
 
-    # Créer le jeton d'actualisation
+    print(f"DEBUG: Calling creer_jeton_actualisation for user {utilisateur.id}")
     (
         jeton_actualisation_obj,
         jeton_actualisation_valeur,
@@ -450,7 +456,7 @@ async def connexion_par_mot_de_passe(
         jeton_acces=jeton_acces,
         jeton_actualisation=jeton_actualisation_valeur,
         expiration_jeton_acces=expiration_acces,
-        utilisateur=SchemaUtilisateurPublic.from_orm(utilisateur),
+        utilisateur=UtilisateurPublic.model_validate(utilisateur),
     )
 
 
@@ -486,7 +492,13 @@ async def actualiser_jeton(
         )
 
     tenant_id = donnees_jeton.tenant_id or settings.DEFAULT_TENANT_ID
-    stmt = select(JetonActualisation).where(JetonActualisation.jti == donnees_jeton.jti)
+    stmt = (
+        select(JetonActualisation)
+        .where(JetonActualisation.jeton == requete.jeton_actualisation)
+        .options(
+            selectinload(JetonActualisation.utilisateur).selectinload(Utilisateur.roles)
+        )
+    )
     resultat = await db.execute(stmt)
     jeton_actualisation_db = resultat.scalar_one_or_none()
 
@@ -512,19 +524,22 @@ async def actualiser_jeton(
         minutes=settings.JWT_EXPIRATION_MINUTES
     )
     charge_utile_acces = ChargeUtileJeton(
-        sub=utilisateur.uuid,
+        sub=str(utilisateur.uuid),
+        user_id=str(utilisateur.uuid),
+        username=utilisateur.nom_utilisateur or str(utilisateur.uuid),
+        roles=[r.nom.value for r in utilisateur.roles],
         tenant_id=tenant_id,
-        exp=expiration_acces,
+        exp=int(expiration_acces.timestamp()),
         jti=jti_acces,
         type="access",
     )
-    nouveau_jeton_acces = creer_jeton(payload=charge_utile_acces.dict())
+    nouveau_jeton_acces = creer_jeton(payload=charge_utile_acces.model_dump())
 
     return Jeton(
         jeton_acces=nouveau_jeton_acces,
         jeton_actualisation=jeton_actualisation_str,  # Le jeton d'actualisation reste le même
         expiration_jeton_acces=expiration_acces,
-        utilisateur=SchemaUtilisateurPublic.from_orm(utilisateur),
+        utilisateur=UtilisateurPublic.model_validate(utilisateur),
     )
 
 
@@ -669,14 +684,14 @@ async def deconnexion(
         return {"message": "Déconnexion réussie"}
 
     id_tenant = donnees_jeton.tenant_id
-    stmt = select(JetonActualisation).where(JetonActualisation.jti == donnees_jeton.jti)
+    stmt = select(JetonActualisation).where(JetonActualisation.jeton == valeur_jeton)
     resultat = await db.execute(stmt)
     jeton_actualisation_db = resultat.scalar_one_or_none()
 
     if (
         not jeton_actualisation_db
         or jeton_actualisation_db.est_revoque
-        or jeton_actualisation_db.date_expiration < datetime.utcnow()
+        or jeton_actualisation_db.expire_le < datetime.utcnow()
     ):
         logger.warning(
             "Tentative de déconnexion avec un jeton d'actualisation "

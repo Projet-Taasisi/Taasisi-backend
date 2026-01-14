@@ -4,9 +4,8 @@ Schémas Pydantic pour la gestion des utilisateurs.
 
 from datetime import datetime
 from enum import Enum
-from typing import List, Optional
-
-from pydantic import BaseModel, EmailStr, Field
+from typing import List, Optional, Union
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 
 class StatutUtilisateur(str, Enum):
@@ -19,7 +18,7 @@ class StatutUtilisateur(str, Enum):
     SUPPRIME = "supprime"
 
 
-class Role(str, Enum):
+class UserRole(str, Enum):
     """Énumération des rôles basée sur le système scolaire congolais."""
 
     SUPER_ADMINISTRATEUR = "super_administrateur"
@@ -29,6 +28,7 @@ class Role(str, Enum):
     DIRECTEUR_DISCIPLINE = "directeur_discipline"
     SECRETAIRE = "secretaire"
     COMPTABLE = "comptable"
+    TITULAIRE = "titulaire"
     ENSEIGNANT = "enseignant"
     PARENT = "parent"
     ELEVE = "eleve"
@@ -36,7 +36,7 @@ class Role(str, Enum):
 
 # Schémas pour les Rôles
 class RoleBase(BaseModel):
-    nom: Role
+    nom: UserRole
     description: Optional[str] = None
 
 
@@ -49,7 +49,7 @@ class RoleSchema(RoleBase):
 
 # Schémas pour l'association Utilisateur-Ecole
 class UtilisateurEcoleSchema(BaseModel):
-    ecole_id: int
+    ecole_id: str  # Changé en str pour supporter "public"
     role: RoleSchema
 
     class Config:
@@ -93,7 +93,7 @@ class UtilisateurMiseAJour(BaseModel):
     numero_telephone: Optional[str] = None
     statut: Optional[StatutUtilisateur] = None
     est_actif: Optional[bool] = None
-    roles: Optional[List[Role]] = None
+    roles: Optional[List[UserRole]] = None
 
 
 class UtilisateurEnDBBase(UtilisateurBase):
@@ -114,6 +114,21 @@ class UtilisateurEnDBBase(UtilisateurBase):
     class Config:
         from_attributes = True
 
+    @field_validator("roles", mode="before")
+    @classmethod
+    def extract_role_names(cls, v):
+        """Extrait les noms des rôles si ce sont des objets SQLAlchemy."""
+        if isinstance(v, list):
+            res = []
+            for r in v:
+                if hasattr(r, "nom"):
+                    val = r.nom.value if hasattr(r.nom, "value") else r.nom
+                    res.append({"id": getattr(r, "id", 0), "nom": val})
+                else:
+                    res.append(r)
+            return res
+        return v
+
 
 class SchemaUtilisateur(UtilisateurEnDBBase):
     """Schéma complet pour la réponse API utilisateur, héritant de tous les champs de la BDD."""
@@ -129,7 +144,22 @@ class UtilisateurPublic(BaseModel):
     prenom: Optional[str] = None
     nom: Optional[str] = None
     nom_complet: Optional[str] = None
-    roles: List[Role]
+    roles: List[UserRole]
+
+    @field_validator("roles", mode="before")
+    @classmethod
+    def extract_role_names(cls, v):
+        """Extrait les noms des rôles si ce sont des objets SQLAlchemy."""
+        if isinstance(v, list):
+            res = []
+            for r in v:
+                if hasattr(r, "nom"):
+                    val = r.nom.value if hasattr(r.nom, "value") else r.nom
+                    res.append(val)
+                else:
+                    res.append(str(r))
+            return res
+        return v
 
     class Config:
         from_attributes = True
@@ -138,7 +168,7 @@ class UtilisateurPublic(BaseModel):
 class AssignationRoleEcole(BaseModel):
     """Schéma pour le rôle lors de l'assignation d'un utilisateur à une école."""
 
-    role: Role
+    role: UserRole
 
 
 class AssignationUtilisateurEcole(BaseModel):
@@ -146,10 +176,10 @@ class AssignationUtilisateurEcole(BaseModel):
 
     utilisateur_id: int
     ecole_id: int
-    role: Role
+    role: UserRole
 
 
 class MiseAJourRoleUtilisateur(BaseModel):
     """Schéma pour la mise à jour des rôles d'un utilisateur."""
 
-    roles: List[Role]
+    roles: List[UserRole]

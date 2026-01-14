@@ -20,7 +20,10 @@ from app.db.session import close_db, get_db_session, init_db
 from app.utils.init_db import init_default_data
 from app.core.enhanced_security import EnhancedSecurityMiddleware
 from app.middleware.rate_limiting import RateLimitingMiddleware
-from app.utils.performance import init_auth_performance_optimizations, cleanup_auth_performance_resources
+from app.utils.performance import (
+    init_auth_performance_optimizations,
+    cleanup_auth_performance_resources,
+)
 
 # Configuration du logging
 logger = logging.getLogger(__name__)
@@ -60,7 +63,7 @@ if settings.CORS_ORIGINS:
             "X-Request-ID",
             "Accept",
             "Origin",
-            "User-Agent"
+            "User-Agent",
         ],
         expose_headers=["X-Rate-Limit-Remaining", "X-Rate-Limit-Reset"],
     )
@@ -90,7 +93,7 @@ async def startup_event() -> None:
     )
     try:
         await init_db()
-        
+
         # Initialisation de Redis
         try:
             await init_redis_pool()
@@ -98,7 +101,7 @@ async def startup_event() -> None:
         except Exception as e:
             logger.warning(f"Redis non disponible, continuons sans: {e}")
             # Le service peut fonctionner sans Redis pour les tests
-        
+
         # Initialisation de RabbitMQ (optionnel pour le développement)
         try:
             await init_rabbitmq()
@@ -234,7 +237,7 @@ async def health_check() -> dict[str, Any]:
     except (AMQPError, ConnectionError):
         logger.warning("RabbitMQ non disponible pour health check.")
         health_status["checks"]["rabbitmq"] = {
-            "status": "degraded", 
+            "status": "degraded",
             "details": "RabbitMQ non disponible (service fonctionne sans).",
         }
         # Ne pas marquer le service comme unhealthy pour RabbitMQ
