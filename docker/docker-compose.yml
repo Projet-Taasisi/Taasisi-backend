@@ -35,6 +35,8 @@ services:
       - JWT_ALGORITHM=HS256
       - JWT_EXPIRATION_MINUTES=30
       - REDIS_URL=redis://redis:6379/0
+      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672/
+      - RABBITMQ_HOST=rabbitmq
     volumes:
       - ../microservices/auth-service:/app
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001", "--reload"]
@@ -54,6 +56,8 @@ services:
     environment:
       - DATABASE_URL=postgresql://postgres:postgres@school-db:5432/school_db
       - AUTH_SERVICE_URL=http://auth-service:8001
+      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672/
+      - REDIS_URL=redis://redis:6379/0
     volumes:
       - ../microservices/school-service:/app
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8002", "--reload"]
@@ -79,6 +83,8 @@ services:
       - AUTH_SERVICE_URL=http://auth-service:8001
       - SCHOOL_SERVICE_URL=http://school-service:8002
       - ACCOUNTING_SERVICE_URL=http://comptabilite-service:8007
+      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672/
+      - REDIS_URL=redis://redis:6379/0
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8004", "--reload"]
     networks:
       - ecole-network
@@ -100,6 +106,8 @@ services:
       - DATABASE_URL=postgresql+asyncpg://postgres:postgres@communication-db:5432/communication_db
       - AUTH_SERVICE_URL=http://auth-service:8001
       - SCHOOL_SERVICE_URL=http://school-service:8002
+      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672/
+      - REDIS_URL=redis://redis:6379/0
       - TWILIO_ACCOUNT_SID=
       - TWILIO_AUTH_TOKEN=
       - TWILIO_PHONE_NUMBER=
@@ -123,6 +131,7 @@ services:
       - DATABASE_URL=postgresql://postgres:postgres@accounting-db:5432/accounting_db
       - AUTH_SERVICE_URL=http://auth-service:8001
       - SCHOOL_SERVICE_URL=http://school-service:8002
+      - REDIS_URL=redis://redis:6379/0
     networks:
       - ecole-network
 

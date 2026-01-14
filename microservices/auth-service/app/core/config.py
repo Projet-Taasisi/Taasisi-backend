@@ -34,10 +34,13 @@ class Settings(BaseSettings):
     DOCS_URL: str = "/docs"
     REDOC_URL: str = "/redoc"
 
-    # Configuration CORS
+    # Configuration CORS - Inclut les ports de développement frontend
     CORS_ORIGINS: List[str] = [
         origin.strip()
-        for origin in os.getenv("CORS_ORIGINS", "http://localhost:3000").split(",")
+        for origin in os.getenv(
+            "CORS_ORIGINS",
+            "http://localhost:3000,http://localhost:5173,http://localhost:5174,http://localhost:8080",
+        ).split(",")
     ]
 
     # Configuration de la base de données
