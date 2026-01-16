@@ -88,7 +88,7 @@ async def create_class_structure(
     classes_to_create = []
 
     # Structure de classes (identique à la version synchrone)
-    for lettre in ["A", "B", "C", "D"]:
+    for lettre in ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"]:
         classes_to_create.append(
             Classe(
                 ecole_id=ecole_id,
@@ -101,7 +101,7 @@ async def create_class_structure(
             )
         )
 
-    for lettre in ["A", "B", "C", "D"]:
+    for lettre in ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"]:
         classes_to_create.append(
             Classe(
                 ecole_id=ecole_id,
