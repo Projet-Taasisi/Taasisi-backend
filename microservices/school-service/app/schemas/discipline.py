@@ -28,6 +28,7 @@ class PresenceBase(BaseModel):
     duree_retard: Optional[int] = None
     justification: Optional[str] = None
     est_justifie: bool = False
+    piece_jointe_url: Optional[str] = None
 
 
 class PresenceCreate(PresenceBase):
@@ -90,19 +91,14 @@ class PresenceStatistiquesClasse(BaseModel):
     total_jours_enregistres: int
     taux_presence_moyen: float = Field(
         ...,
-        description=(
-            "Taux de présence moyen pour la classe en pourcentage."
-        ),
+        description=("Taux de présence moyen pour la classe en pourcentage."),
         ge=0,
         le=100,
     )
-    eleves_avec_faible_presence: List[
-        EleveStatistiquesResume
-    ] = Field(
+    eleves_avec_faible_presence: List[EleveStatistiquesResume] = Field(
         [],
         description=(
-            "Liste des élèves avec un taux de présence inférieur à un "
-            "seuil défini."
+            "Liste des élèves avec un taux de présence inférieur à un " "seuil défini."
         ),
     )
 
@@ -167,18 +163,10 @@ class RegistrePresenceMasseCreate(BaseModel):
     classe_id: int = Field(..., description="ID de la classe")
     cours_id: int = Field(..., description="ID du cours")
     periode: str = Field(..., description="Période de l'appel")
-    commentaire: Optional[str] = Field(
-        None, description="Commentaire général"
-    )
-    retards: List[int] = Field(
-        [], description="Liste des IDs des élèves en retard"
-    )
-    absents: List[int] = Field(
-        [], description="Liste des IDs des élèves absents"
-    )
-    excuses: List[int] = Field(
-        [], description="Liste des IDs des élèves excusés"
-    )
+    commentaire: Optional[str] = Field(None, description="Commentaire général")
+    retards: List[int] = Field([], description="Liste des IDs des élèves en retard")
+    absents: List[int] = Field([], description="Liste des IDs des élèves absents")
+    excuses: List[int] = Field([], description="Liste des IDs des élèves excusés")
 
 
 class RegistrePresence(BaseModel):
@@ -225,9 +213,7 @@ class SignalementPresenceCreate(BaseModel):
         ..., description="Nouveau statut observé"
     )
     motif: str = Field(
-        ...,
-        min_length=10,
-        description="Explication détaillée du changement observé"
+        ..., min_length=10, description="Explication détaillée du changement observé"
     )
 
 

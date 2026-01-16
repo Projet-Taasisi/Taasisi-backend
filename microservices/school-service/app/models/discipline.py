@@ -86,16 +86,18 @@ class RegistrePresence(Base):
     annee_scolaire_id = Column(
         Integer, nullable=False, index=True
     )  # Ajout pour l'archivage
-    
+
     # QUI a fait l'appel (enseignant de 1ère heure)
     enseignant_responsable_id = Column(
         Integer, nullable=False, index=True
     )  # Enseignant qui a créé le registre
     heure_appel = Column(DateTime, nullable=False, default=datetime.now)
-    
+
     # STATUS du registre
     est_complet = Column(Boolean, default=True, nullable=False)
-    est_verrouille = Column(Boolean, default=False, nullable=False)  # Empêche modifications directes
+    est_verrouille = Column(
+        Boolean, default=False, nullable=False
+    )  # Empêche modifications directes
     commentaire_general = Column(Text, nullable=True)
 
     # Suivi des modifications
@@ -118,8 +120,7 @@ class RegistrePresence(Base):
     # Contrainte: UN SEUL registre par classe et par jour
     __table_args__ = (
         UniqueConstraint(
-            'date', 'classe_id', 'tenant_id', 
-            name='unique_registre_quotidien'
+            "date", "classe_id", "tenant_id", name="unique_registre_quotidien"
         ),
     )
 
@@ -146,6 +147,7 @@ class Presence(Base):
     est_justifie = Column(Boolean, default=False)
     justifie_par_id = Column(Integer, nullable=True)  # ID de la personne qui a justifié
     date_justification = Column(DateTime, nullable=True)
+    piece_jointe_url = Column(String(255), nullable=True)
 
     # Données multi-tenant
     tenant_id = Column(String(50), nullable=False, index=True)
@@ -169,24 +171,26 @@ class SignalementPresence(Base):
     __tablename__ = "signalements_presence"
 
     id = Column(Integer, primary_key=True, index=True)
-    registre_id = Column(Integer, ForeignKey("registres_presence.id"), nullable=False, index=True)
+    registre_id = Column(
+        Integer, ForeignKey("registres_presence.id"), nullable=False, index=True
+    )
     eleve_id = Column(Integer, nullable=False, index=True)
-    
+
     # QUI signale
     enseignant_signalant_id = Column(Integer, nullable=False, index=True)
     heure_signalement = Column(DateTime, nullable=False, default=datetime.now)
-    
+
     # CHANGEMENT observé
     ancien_statut = Column(Enum(TypeStatutPresence), nullable=False)
     nouveau_statut = Column(Enum(TypeStatutPresence), nullable=False)
     motif = Column(Text, nullable=False)  # Explication du changement
-    
+
     # TRAITEMENT du signalement
     est_traite = Column(Boolean, default=False, nullable=False)
     traite_par_id = Column(Integer, nullable=True)  # Directeur/Secrétaire qui traite
     date_traitement = Column(DateTime, nullable=True)
     decision = Column(Text, nullable=True)  # Accepté/Refusé + raison
-    
+
     # Suivi des modifications
     date_creation = Column(DateTime, nullable=False, default=datetime.now)
     date_modification = Column(DateTime, nullable=True, onupdate=datetime.now)

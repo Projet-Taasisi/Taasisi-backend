@@ -17,6 +17,10 @@ from app.api import (
     ecoles,
     eleves,
     discipline,
+    emplois_temps,
+    parent,
+    fiche_eleve,
+    rapports,
     # notifications,  # Temporairement désactivé
 )
 from app.api.v1 import grades
@@ -258,7 +262,10 @@ async def security_middleware(request: Request, call_next):
             "max-age=31536000; includeSubDomains"
         )
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'"
+            "default-src 'self'; "
+            "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+            "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+            "img-src 'self' data: https://cdn.jsdelivr.net"
         )
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
 
@@ -362,6 +369,10 @@ app.include_router(
     tags=["User School Links"],
 )
 app.include_router(discipline.router)
+app.include_router(emplois_temps.router, prefix="/api", tags=["Emploi du Temps"])
+app.include_router(parent.router, prefix="/api", tags=["Interface Parent"])
+app.include_router(fiche_eleve.router, prefix="/api", tags=["Fiches Élève"])
+app.include_router(rapports.router, prefix="/api", tags=["Rapports & Analytics"])
 app.include_router(grades.router, prefix="/api/grades", tags=["Notes"])
 # app.include_router(
 #     notifications.router, prefix="/api", tags=["Notifications"]
