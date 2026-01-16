@@ -13,22 +13,36 @@ from app.db.database import init_db
 from app.routers import reports, security_monitoring, dashboards
 from app.api import monitoring
 from app.exceptions import (
-    NotFoundException, ConflictException, ValidationException,
-    PermissionDeniedException, DatabaseException, ServiceUnavailableException,
-    ReportGenerationException, CacheException,
-    not_found_exception_handler, conflict_exception_handler, validation_exception_handler,
-    permission_denied_exception_handler, database_exception_handler,
-    service_unavailable_exception_handler, report_generation_exception_handler,
-    cache_exception_handler
+    NotFoundException,
+    ConflictException,
+    ValidationException,
+    PermissionDeniedException,
+    DatabaseException,
+    ServiceUnavailableException,
+    ReportGenerationException,
+    CacheException,
+    not_found_exception_handler,
+    conflict_exception_handler,
+    validation_exception_handler,
+    permission_denied_exception_handler,
+    database_exception_handler,
+    service_unavailable_exception_handler,
+    report_generation_exception_handler,
+    cache_exception_handler,
 )
 from app.utils.service_client import close_service_clients
 from app.utils.cache import close_redis_client
 from app.utils.monitoring import (
-    init_service_info, update_active_connections,
-    monitor_endpoint, http_requests_total,
-    http_request_duration_seconds
+    init_service_info,
+    update_active_connections,
+    monitor_endpoint,
+    http_requests_total,
+    http_request_duration_seconds,
 )
-from app.middleware.security import ReportingSecurityMiddleware, TenantIsolationMiddleware
+from app.middleware.security import (
+    ReportingSecurityMiddleware,
+    TenantIsolationMiddleware,
+)
 import time
 
 # Configuration du logging
@@ -46,10 +60,16 @@ log_config = {
             "level": settings.LOG_LEVEL,
             "formatter": "default",
         },
+        "file": {
+            "class": "logging.FileHandler",
+            "filename": "reporting.log",
+            "level": settings.LOG_LEVEL,
+            "formatter": "default",
+        },
     },
     "loggers": {
         settings.SERVICE_NAME: {
-            "handlers": ["console"],
+            "handlers": ["console", "file"],
             "level": settings.LOG_LEVEL,
         },
     },
@@ -98,25 +118,16 @@ Ce service s'intègre avec d'autres microservices pour obtenir les données néc
     openapi_tags=[
         {
             "name": "Rapports",
-            "description": "Endpoints pour la gestion des rapports statistiques et analytiques."
+            "description": "Endpoints pour la gestion des rapports statistiques et analytiques.",
         },
         {
             "name": "Tableaux de bord",
-            "description": "Endpoints pour l'accès aux tableaux de bord personnalisés selon le rôle de l'utilisateur."
+            "description": "Endpoints pour l'accès aux tableaux de bord personnalisés selon le rôle de l'utilisateur.",
         },
-        {
-            "name": "Santé",
-            "description": "Endpoints pour vérifier l'état du service."
-        }
+        {"name": "Santé", "description": "Endpoints pour vérifier l'état du service."},
     ],
-    contact={
-        "name": "Équipe de développement",
-        "email": "support@ecole-rdc.com"
-    },
-    license_info={
-        "name": "Propriétaire",
-        "url": "https://ecole-rdc.com/license"
-    }
+    contact={"name": "Équipe de développement", "email": "support@ecole-rdc.com"},
+    license_info={"name": "Propriétaire", "url": "https://ecole-rdc.com/license"},
 )
 
 # Configuration CORS
@@ -142,10 +153,16 @@ app.include_router(monitoring.router, prefix="/api")
 app.add_exception_handler(NotFoundException, not_found_exception_handler)
 app.add_exception_handler(ConflictException, conflict_exception_handler)
 app.add_exception_handler(ValidationException, validation_exception_handler)
-app.add_exception_handler(PermissionDeniedException, permission_denied_exception_handler)
+app.add_exception_handler(
+    PermissionDeniedException, permission_denied_exception_handler
+)
 app.add_exception_handler(DatabaseException, database_exception_handler)
-app.add_exception_handler(ServiceUnavailableException, service_unavailable_exception_handler)
-app.add_exception_handler(ReportGenerationException, report_generation_exception_handler)
+app.add_exception_handler(
+    ServiceUnavailableException, service_unavailable_exception_handler
+)
+app.add_exception_handler(
+    ReportGenerationException, report_generation_exception_handler
+)
 app.add_exception_handler(CacheException, cache_exception_handler)
 
 
@@ -154,11 +171,11 @@ async def startup_event():
     """Exécuté au démarrage de l'application"""
     logger = logging.getLogger(settings.SERVICE_NAME)
     logger.info(f"Démarrage du service {settings.SERVICE_NAME} v{settings.VERSION}")
-    
+
     # Initialiser les informations de monitoring
     init_service_info()
     logger.info("Monitoring Prometheus initialisé")
-    
+
     # Initialiser la base de données
     try:
         await init_db()
@@ -173,7 +190,7 @@ async def shutdown_event():
     """Exécuté à l'arrêt de l'application"""
     logger = logging.getLogger(settings.SERVICE_NAME)
     logger.info(f"Arrêt du service {settings.SERVICE_NAME}")
-    
+
     # Fermer les connexions externes
     await close_service_clients()
     await close_redis_client()
@@ -206,35 +223,35 @@ async def log_requests(request: Request, call_next):
     """Middleware pour journaliser les requêtes et collecter les métriques"""
     logger = logging.getLogger(settings.SERVICE_NAME)
     start_time = time.time()
-    
+
     # Traiter la requête
     response = await call_next(request)
-    
+
     # Calculer la durée
     duration = time.time() - start_time
-    
+
     # Collecter les métriques Prometheus
     http_requests_total.labels(
         method=request.method,
         endpoint=request.url.path,
-        status_code=str(response.status_code)
+        status_code=str(response.status_code),
     ).inc()
-    
+
     http_request_duration_seconds.labels(
-        method=request.method,
-        endpoint=request.url.path
+        method=request.method, endpoint=request.url.path
     ).observe(duration)
-    
+
     # Journaliser
     logger.info(
         f"{request.method} {request.url.path} - {response.status_code} - {duration:.3f}s"
     )
-    
+
     return response
 
 
 if __name__ == "__main__":
     import uvicorn
+
     uvicorn.run(
         "app.main:app",
         host=settings.API_HOST,
