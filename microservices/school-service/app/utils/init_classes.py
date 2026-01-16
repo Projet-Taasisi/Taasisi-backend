@@ -118,7 +118,8 @@ async def create_class_structure(
         for annee, niveau, est_finaliste in [
             ("1ère", NiveauScolaire.PREMIERE, False),
             ("2ème", NiveauScolaire.DEUXIEME, False),
-            ("3ème", NiveauScolaire.TROISIEME, True),
+            ("3ème", NiveauScolaire.TROISIEME, False),
+            ("4ème", NiveauScolaire.QUATRIEME, True),
         ]:
             classes_to_create.append(
                 Classe(
@@ -163,7 +164,14 @@ async def get_class_structure_summary(
         "ecole_id": ecole_id,
         "annee_scolaire_id": annee_scolaire_id,
         "total_classes": len(classes),
-        "niveaux": {"7ème": [], "8ème": [], "1ère": [], "2ème": [], "3ème": []},
+        "niveaux": {
+            "7ème": [],
+            "8ème": [],
+            "1ère": [],
+            "2ème": [],
+            "3ème": [],
+            "4ème": [],
+        },
         "sections": {},
         "finalistes": [],
     }

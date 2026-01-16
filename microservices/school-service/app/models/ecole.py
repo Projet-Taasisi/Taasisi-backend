@@ -174,6 +174,7 @@ class NiveauScolaire(str, enum.Enum):
     PREMIERE = "1ère"
     DEUXIEME = "2ème"
     TROISIEME = "3ème"
+    QUATRIEME = "4ème"
 
 
 class SectionEcole(Base):

@@ -146,6 +146,7 @@ class NiveauScolaire(str, Enum):
     PREMIERE = "1ère"
     DEUXIEME = "2ème"
     TROISIEME = "3ème"
+    QUATRIEME = "4ème"
 
 
 class SectionEcoleBase(BaseModel):
