@@ -43,7 +43,9 @@ def get_engine(tenant_id: str):
     if tenant_id not in engines:
         # Construit l'URL avec le schéma spécifique au tenant
         # Convertir psycopg2 en asyncpg pour SQLAlchemy async
-        tenant_specific_url = settings.DATABASE_URL.replace("postgresql://", "postgresql+asyncpg://")
+        tenant_specific_url = settings.DATABASE_URL.replace(
+            "postgresql://", "postgresql+asyncpg://"
+        )
 
         logger.info(f"Creating database engine for tenant: {tenant_id}")
 
@@ -109,8 +111,9 @@ async def get_db_session(tenant_id: str) -> AsyncGenerator[AsyncSession, None]:
 
     try:
         # Configuration du schéma PostgreSQL pour le tenant
-        if not settings.DATABASE_URL.startswith("sqlite"):
-            await session.execute(text(f"SET search_path TO {tenant_id}"))
+        # DÉSACTIVÉ: Cause des erreurs 401 si le schéma n'existe pas
+        # if not settings.DATABASE_URL.startswith("sqlite"):
+        #     await session.execute(text(f"SET search_path TO {tenant_id}"))
 
         yield session
     except Exception as e:
@@ -166,8 +169,10 @@ async def get_db(
     session = session_maker()
     try:
         # Configuration du schéma PostgreSQL pour le tenant
-        if not settings.DATABASE_URL.startswith("sqlite"):
-            await session.execute(text(f"SET search_path TO {tenant_id}"))
+        # DÉSACTIVÉ: Cette ligne causait des erreurs 401 car le schéma 'public'
+        # n'existait pas toujours. PostgreSQL utilisera le schéma par défaut.
+        # if not settings.DATABASE_URL.startswith("sqlite"):
+        #     await session.execute(text(f"SET search_path TO {tenant_id}"))
 
         yield session
     except Exception as e:
