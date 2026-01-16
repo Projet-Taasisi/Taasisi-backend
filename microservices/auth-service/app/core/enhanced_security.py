@@ -534,7 +534,6 @@ class EnhancedSecurityMiddleware:
             "/api/auth/inscrire",
             "/api/auth/jeton/actualiser",
             "/api/auth/deconnexion",
-            "/api/auth/debug-auth",  # Endpoint de diagnostic temporaire
         }
 
         path = request.url.path
