@@ -193,11 +193,12 @@ async def get_db(
 async def init_db():
     """
     Initialise la connexion à la base de données.
+    Crée les tables si elles n'existent pas.
     Vérifie la connexion pour le tenant par défaut.
 
     Cette fonction est appelée au démarrage de l'application.
-    Elle s'assure que la base de données est accessible avant
-    de commencer à traiter des requêtes.
+    Elle s'assure que la base de données est accessible et que
+    les tables sont créées avant de traiter des requêtes.
 
     Returns:
         bool: True si l'initialisation est réussie
@@ -205,12 +206,19 @@ async def init_db():
     Raises:
         Exception: Si la connexion échoue
     """
+    from ..models.user import Base  # Import du Base pour créer les tables
+
     start_time = time.time()
     logger.info("Initializing database connection")
     try:
         # Initialiser l'engine pour le tenant par défaut
-        # Cela crée l'engine et l'ajoute au dictionnaire engines
-        get_engine(settings.DEFAULT_TENANT_ID)
+        engine = get_engine(settings.DEFAULT_TENANT_ID)
+
+        # Créer les tables si elles n'existent pas
+        logger.info("Creating database tables if they don't exist...")
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        logger.info("Database tables created/verified successfully")
 
         # Vérifier la connexion avec une session
         async with get_db_session(settings.DEFAULT_TENANT_ID) as session:
