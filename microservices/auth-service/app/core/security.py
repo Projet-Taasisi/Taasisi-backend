@@ -3,7 +3,7 @@ Fonctions de sécurité pour la gestion des mots de passe, des jetons JWT et des
 """
 
 import logging
-from typing import Optional
+from typing import Optional, Tuple
 
 from fastapi import HTTPException, status, Depends
 from fastapi.security import OAuth2PasswordBearer
@@ -36,6 +36,23 @@ def verifier_mot_de_passe(mot_de_passe_clair: str, mot_de_passe_hashe: str) -> b
 def get_password_hash(mot_de_passe: str) -> str:
     """Hashe un mot de passe pour le stockage."""
     return contexte_mdp.hash(mot_de_passe)
+
+
+def verifier_et_mettre_a_jour_mot_de_passe(
+    mot_de_passe_clair: str, mot_de_passe_hashe: str
+) -> Tuple[bool, Optional[str]]:
+    """
+    Vérifie le mot de passe et retourne un nouveau hash si nécessaire.
+
+    Returns:
+        (valide, nouveau_hash):
+        - valide: True si le mot de passe est correct.
+        - nouveau_hash: Un nouveau hash si l'actuel est obsolète (migration), sinon None.
+    """
+    valide, nouveau_hash = contexte_mdp.verify_and_update(
+        mot_de_passe_clair, mot_de_passe_hashe
+    )
+    return valide, nouveau_hash
 
 
 # Fonctions de jeton

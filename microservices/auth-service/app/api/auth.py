@@ -15,7 +15,7 @@ from typing import Union, Optional
 
 # 2. IMPORTS TIERS
 # ==============================================================================
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Header
 from jose import JWTError, jwt
 
 from pydantic import ValidationError
@@ -28,6 +28,7 @@ from sqlalchemy.orm import selectinload
 from ..core.config import settings
 from ..core.security import (
     verifier_mot_de_passe,
+    verifier_et_mettre_a_jour_mot_de_passe,
     get_password_hash,
     creer_jeton,
     decode_token,
@@ -103,22 +104,32 @@ async def authentifier_utilisateur_par_mot_de_passe(
             )
             return None
 
-        if not utilisateur.mot_de_passe_hash or not verifier_mot_de_passe(
+        valide, nouveau_hash = verifier_et_mettre_a_jour_mot_de_passe(
             mot_de_passe, utilisateur.mot_de_passe_hash
-        ):
+        )
+        if not valide:
             logger.warning(
                 "Échec auth: mdp incorrect pour l'utilisateur '%s'.",
                 email_or_phone,
             )
             return None
 
+        # Migration automatique du hash si nécessaire (ex: Bcrypt -> PBKDF2)
+        if nouveau_hash:
+            logger.info("Migration du hash de mot de passe pour '%s'.", email_or_phone)
+            utilisateur.mot_de_passe_hash = nouveau_hash
+            db.add(utilisateur)
+            # Le commit sera fait par l'appelant ou via le flush
+            await db.flush()
+
         logger.info("Utilisateur '%s' authentifié avec succès.", email_or_phone)
         return utilisateur
 
-    except Exception:
-        logger.exception(
-            "Erreur DB lors de l'auth pour l'utilisateur '%s'.",
+    except Exception as e:
+        logger.error(
+            "Erreur DB lors de l'auth pour l'utilisateur '%s': %s",
             email_or_phone,
+            str(e),
         )
         return None
 
@@ -403,17 +414,29 @@ def obtenir_super_admin_actif_actuel(
 async def connexion_par_mot_de_passe(
     donnees_requete: RequeteConnexionMotDePasse,
     db: AsyncSession = Depends(get_db),
-    tenant_id: str = settings.DEFAULT_TENANT_ID,
+    x_tenant_id: Optional[str] = Header(None, alias="X-Tenant-ID"),
 ) -> Jeton:
     """
     Authentifie un utilisateur avec son nom d'utilisateur et mot de passe et retourne un jeton JWT.
     """
+    tenant_id = x_tenant_id or settings.DEFAULT_TENANT_ID
+    logger.info(
+        "Tentative de connexion pour '%s' sur le tenant '%s'",
+        donnees_requete.nom_utilisateur,
+        tenant_id,
+    )
+
     utilisateur = await authentifier_utilisateur_par_mot_de_passe(
         db,
         email_or_phone=donnees_requete.nom_utilisateur,
         mot_de_passe=donnees_requete.mot_de_passe,
     )
+
     if not utilisateur:
+        logger.warning(
+            "Échec de connexion : Identifiants invalides pour '%s'",
+            donnees_requete.nom_utilisateur,
+        )
         raise EXCEPTION_IDENTIFIANTS_INVALIDES
 
     # Créer le jeton d'accès
