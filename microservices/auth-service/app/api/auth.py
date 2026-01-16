@@ -417,6 +417,75 @@ def obtenir_super_admin_actif_actuel(
 
 # 5. ENDPOINTS D'AUTHENTIFICATION
 # =============================================================================
+
+
+# ENDPOINT DE DIAGNOSTIC (temporaire - à supprimer en production)
+@router.get(
+    "/debug-auth",
+    summary="Diagnostic de l'authentification",
+    tags=["Debug"],
+)
+async def debug_auth(db: AsyncSession = Depends(get_db)):
+    """
+    Endpoint de diagnostic pour vérifier l'état de la base de données auth.
+    NE PAS UTILISER EN PRODUCTION.
+    """
+    from sqlalchemy import or_, text
+    from sqlalchemy.orm import selectinload
+
+    try:
+        # 1. Tester la connexion DB
+        result = await db.execute(text("SELECT current_database(), current_schema()"))
+        db_info = result.fetchone()
+
+        # 2. Compter les utilisateurs
+        user_count_result = await db.execute(text("SELECT COUNT(*) FROM utilisateurs"))
+        user_count = user_count_result.scalar()
+
+        # 3. Chercher l'admin
+        stmt = (
+            select(Utilisateur)
+            .where(
+                or_(
+                    Utilisateur.nom_utilisateur == "admin",
+                    Utilisateur.email == "admin@ecole.cd",
+                )
+            )
+            .options(selectinload(Utilisateur.roles))
+        )
+        result = await db.execute(stmt)
+        admin = result.scalars().first()
+
+        admin_info = None
+        if admin:
+            admin_info = {
+                "uuid": str(admin.uuid),
+                "nom_utilisateur": admin.nom_utilisateur,
+                "email": admin.email,
+                "est_actif": admin.est_actif,
+                "statut": admin.statut.value if admin.statut else None,
+                "hash_prefix": (
+                    admin.mot_de_passe_hash[:20] if admin.mot_de_passe_hash else None
+                ),
+                "roles": [r.nom.value for r in admin.roles] if admin.roles else [],
+            }
+
+        return {
+            "status": "ok",
+            "database": db_info[0] if db_info else "unknown",
+            "schema": db_info[1] if db_info else "unknown",
+            "total_users": user_count,
+            "admin_found": admin is not None,
+            "admin_details": admin_info,
+        }
+    except Exception as e:
+        return {
+            "status": "error",
+            "error": str(e),
+            "error_type": type(e).__name__,
+        }
+
+
 @router.post(
     "/connexion/mot-de-passe",
     response_model=Jeton,
