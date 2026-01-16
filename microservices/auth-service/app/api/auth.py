@@ -97,10 +97,17 @@ async def authentifier_utilisateur_par_mot_de_passe(
         result = await db.execute(stmt)
         utilisateur = result.scalars().first()
 
-        if not utilisateur or not utilisateur.est_actif:
+        if not utilisateur:
             logger.warning(
-                "Échec auth: utilisateur '%s' non trouvé ou inactif.",
+                "Échec auth: utilisateur '%s' non trouvé dans la base (Tenant: %s).",
                 email_or_phone,
+                getattr(db, "tenant_id", "inconnu"),
+            )
+            return None
+
+        if not utilisateur.est_actif:
+            logger.warning(
+                "Échec auth: l'utilisateur '%s' est désactivé.", email_or_phone
             )
             return None
 
@@ -109,8 +116,13 @@ async def authentifier_utilisateur_par_mot_de_passe(
         )
         if not valide:
             logger.warning(
-                "Échec auth: mdp incorrect pour l'utilisateur '%s'.",
+                "Échec auth: mot de passe incorrect pour l'utilisateur '%s'. (Hash type: %s)",
                 email_or_phone,
+                (
+                    "pbkdf2"
+                    if utilisateur.mot_de_passe_hash.startswith("$pbkdf2")
+                    else "autre"
+                ),
             )
             return None
 

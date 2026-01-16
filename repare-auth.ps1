@@ -1,52 +1,46 @@
-# Script de Reparation Automatique de l'Authentification Taasisi
-# Usage: .\repare-auth.ps1
+# Script de Reparation Automatique - Version Infaillible
+# Ce script ne contient aucun caractere special pour eviter les erreurs d'encodage.
 
-Write-Host "--- Demarrage de la reparation de l'authentification ---" -ForegroundColor Cyan
+Write-Host "----------------------------------------------------"
+Write-Host "REPARATION AUTHENTIFICATION TAASISI"
+Write-Host "----------------------------------------------------"
 
 # 1. Mise a jour du code
-Write-Host "[1/4] Mise a jour du code (git pull)..." -ForegroundColor Yellow
+Write-Host "[1/4] Git Pull..."
 git checkout develop
 git pull origin develop
 
-# 2. Configuration du fichier .env
-$envPath = "microservices/auth-service/.env"
-$resetVar = "RESET_ADMIN_PASSWORD=true"
-
-Write-Host "[2/4] Configuration de la variable de reinitialisation..." -ForegroundColor Yellow
-if (Test-Path $envPath) {
-    $content = Get-Content $envPath
-    if (-not ($content -match "RESET_ADMIN_PASSWORD")) {
-        Add-Content -Path $envPath -Value "`n$resetVar"
-        Write-Host "OK: Variable ajoutee au .env existant." -ForegroundColor Green
-    }
-    else {
-        Write-Host "INFO: La variable est deja presente dans le .env." -ForegroundColor Gray
-    }
-}
-else {
-    New-Item -Path $envPath -ItemType File -Value $resetVar
-    Write-Host "OK: Fichier .env cree avec la variable." -ForegroundColor Green
+# 2. Configuration .env
+$envFile = "microservices/auth-service/.env"
+if (-not (Test-Path $envFile)) {
+    New-Item -Path $envFile -ItemType File
 }
 
-# 3. Redemarrage de Docker
-Write-Host "[3/4] Redemarrage du service d'authentification..." -ForegroundColor Yellow
+$hasVar = Select-String -Path $envFile -Pattern "RESET_ADMIN_PASSWORD=true"
+if (-not $hasVar) {
+    Add-Content -Path $envFile -Value "RESET_ADMIN_PASSWORD=true"
+    Write-Host "OK: RESET_ADMIN_PASSWORD=true ajoute au .env"
+}
+
+# 3. Restart Docker
+Write-Host "[3/4] Docker Restart..."
 docker-compose -f docker/docker-compose.yml up --build -d auth-service
 
-Write-Host "Attente du demarrage du service (10s)..." -ForegroundColor Gray
+Write-Host "Attente de 10 secondes..."
 Start-Sleep -Seconds 10
 
-# 4. Diagnostic final
-Write-Host "[4/4] Analyse des logs pour confirmation..." -ForegroundColor Yellow
-$logs = docker-compose -f docker/docker-compose.yml logs --tail 50 auth-service
+# 4. Diagnostic
+Write-Host "[4/4] Verification des logs..."
+$logs = docker-compose -f docker/docker-compose.yml logs --tail 20 auth-service
+Write-Host "--- LOGS DU SERVICE ---"
+Write-Host $logs
+Write-Host "-----------------------"
 
 if ($logs -match "MOT DE PASSE ADMIN") {
-    Write-Host "SUCCESS: Le mot de passe a ete reinitialise a 'Admin@123'." -ForegroundColor Green
-}
-elseif ($logs -match "authentifie avec succes") {
-    Write-Host "INFO: Le service est deja operationnel." -ForegroundColor Cyan
+    Write-Host "RESULTAT: Mot de passe admin repare avec succes!" -ForegroundColor Green
 }
 else {
-    Write-Host "WARNING: Verifiez manuellement les logs via 'docker-compose logs auth-service'." -ForegroundColor Yellow
+    Write-Host "RESULTAT: Verifiez les logs ci-dessus. Si 'admin' n'est pas trouve, contactez le dev backend." -ForegroundColor Yellow
 }
 
-Write-Host "--- Procedure terminee. Testez la connexion avec admin / Admin@123 ---" -ForegroundColor Cyan
+Write-Host "TERMINE. Testez avec : admin / Admin@123"
