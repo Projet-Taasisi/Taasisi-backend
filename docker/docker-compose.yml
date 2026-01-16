@@ -13,9 +13,11 @@ services:
       - evaluation-service
       - communication-service
       - comptabilite-service
+      - redis
     environment:
       - ENVIRONMENT=production
       - JWT_SECRET_KEY=a-tres-longue-cle-secrete-aleatoire-pour-le-developpement
+      - REDIS_URL=redis://redis:6379/0
     env_file:
       - ../microservices/gateway/.env
     networks:
@@ -143,6 +145,7 @@ services:
       - AUTH_SERVICE_URL=http://auth-service:8001
       - SCHOOL_SERVICE_URL=http://school-service:8002
       - REDIS_URL=redis://redis:6379/0
+      - TRUSTED_HOSTS=localhost,127.0.0.1,comptabilite-service,reporting-service,gateway
     env_file:
       - ../microservices/comptabilite-service/.env
     networks:
@@ -171,6 +174,7 @@ services:
       - SCHOOL_SERVICE_URL=http://school-service:8002
       - EVALUATION_SERVICE_URL=http://evaluation-service:8004
       - COMMUNICATION_SERVICE_URL=http://communication-service:8006
+      - AUTH_SERVICE_URL=http://auth-service:8001/api/auth/verify
       - ENVIRONMENT=production
     env_file:
       - ../microservices/reporting-service/.env

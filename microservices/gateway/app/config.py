@@ -11,6 +11,11 @@ from dotenv import load_dotenv
 # Load environment variables from .env file
 load_dotenv()
 
+# Diagnostic logs
+print(f"DEBUG: ENVIRONMENT={os.getenv('ENVIRONMENT')}")
+print(f"DEBUG: REDIS_URL={os.getenv('REDIS_URL')}")
+print(f"DEBUG: REDIS_URL from settings property will be checked...")
+
 
 class Settings(BaseSettings):
     """API Gateway settings"""
@@ -111,7 +116,7 @@ class Settings(BaseSettings):
     # Cache settings
     CACHE_ENABLED: bool = os.getenv("CACHE_ENABLED", "true").lower() == "true"
     CACHE_TTL_SECONDS: int = int(os.getenv("CACHE_TTL_SECONDS", "300"))
-    REDIS_URL: str = os.getenv("REDIS_URL", "redis://localhost:6379")
+    REDIS_URL: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 
     # Monitoring
     ENABLE_METRICS: bool = os.getenv("ENABLE_METRICS", "true").lower() == "true"

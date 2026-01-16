@@ -140,8 +140,8 @@ app.add_middleware(
 )
 
 # Middleware de sécurité multi-tenant
-app.add_middleware(TenantIsolationMiddleware)
 app.add_middleware(ReportingSecurityMiddleware)
+app.add_middleware(TenantIsolationMiddleware)
 
 # Inclure les routeurs
 app.include_router(reports.router, prefix="/api")
