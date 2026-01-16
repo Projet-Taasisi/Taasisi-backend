@@ -70,6 +70,8 @@ async def init_roles(db: AsyncSession) -> None:
             new_role = Role(nom=role_enum, description=description)
             db.add(new_role)
 
+    db.add_all([]) # dummy add to ensure objects are tracked if needed, though add() was used
+    await db.flush()
     logger.info("Rôles par défaut initialisés.")
 
 
@@ -101,8 +103,8 @@ async def create_default_super_admin(
     super_admin_role = role_result.scalars().first()
 
     if not super_admin_role:
-        logger.warning("Rôle Super Admin non trouvé. Initialisation des rôles d'abord.")
-        await init_roles(db)
+        logger.error("Rôle Super Admin non trouvé même après initialisation.")
+        raise ValueError("Rôle Super Admin non trouvé")
         role_result = await db.execute(
             select(Role).where(Role.nom == RoleEnum.SUPER_ADMINISTRATEUR)
         )
@@ -122,9 +124,26 @@ async def create_default_super_admin(
 
     if existing_super_admin:
         logger.info(
-            f"Super administrateur trouvé: {existing_super_admin.nom_utilisateur}"
+            f"Super administrateur trouvé par rôle: {existing_super_admin.nom_utilisateur}"
         )
+    else:
+        # Si aucun utilisateur n'a le rôle super-admin, vérifier si l'utilisateur "admin" existe déjà par son nom ou email
+        # pour éviter des erreurs de contrainte unique lors de la création
+        user_by_name_result = await db.execute(
+            select(Utilisateur)
+            .options(selectinload(Utilisateur.roles))
+            .where((Utilisateur.nom_utilisateur == username) | (Utilisateur.email == email))
+        )
+        existing_user = user_by_name_result.scalars().first()
 
+        if existing_user:
+            logger.info(f"Utilisateur trouvé par nom/email: {existing_user.nom_utilisateur}. Assignation du rôle super-admin.")
+            existing_super_admin = existing_user
+            # Vérifier si le rôle est déjà assigné (ne devrait pas arriver si le premier check a échoué, mais par sécurité)
+            if super_admin_role not in existing_super_admin.roles:
+                existing_super_admin.roles.append(super_admin_role)
+        
+    if existing_super_admin:
         # S'assurer que le compte est actif
         modified = False
         if (
