@@ -13,6 +13,7 @@ from ..models.user import Utilisateur, Role, RoleEnum, StatutUtilisateurEnum
 from ..core.metrics import measure_execution_time
 
 import logging
+import os
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +124,29 @@ async def create_default_super_admin(
         logger.info(
             f"Super administrateur trouvé: {existing_super_admin.nom_utilisateur}"
         )
+
+        # S'assurer que le compte est actif
+        modified = False
+        if (
+            not existing_super_admin.est_actif
+            or existing_super_admin.statut != StatutUtilisateurEnum.ACTIF
+        ):
+            existing_super_admin.est_actif = True
+            existing_super_admin.statut = StatutUtilisateurEnum.ACTIF
+            modified = True
+            logger.info("Compte super-admin réactivé.")
+
+        # Optionnel: Réinitialisation forcée si variable d'env présente
+        if os.getenv("RESET_ADMIN_PASSWORD", "false").lower() == "true":
+            from ..api.auth import get_password_hash
+
+            existing_super_admin.mot_de_passe_hash = get_password_hash(password)
+            modified = True
+            logger.warning("MOT DE PASSE ADMIN RÉINITIALISÉ VIA RESET_ADMIN_PASSWORD.")
+
+        if modified:
+            db.add(existing_super_admin)
+
         return existing_super_admin
 
     # Créer le super administrateur

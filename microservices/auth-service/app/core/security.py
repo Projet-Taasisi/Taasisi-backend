@@ -16,7 +16,7 @@ from ..schemas.auth import ChargeUtileJeton
 
 # Configuration
 logger = logging.getLogger(__name__)
-contexte_mdp = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
+contexte_mdp = CryptContext(schemes=["pbkdf2_sha256", "bcrypt"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="connexion/mot-de-passe")
 
 # Exceptions
