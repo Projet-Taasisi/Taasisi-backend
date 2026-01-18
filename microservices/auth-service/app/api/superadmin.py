@@ -37,7 +37,7 @@ import logging
 # Imports internes
 from ..db.session import get_db
 from ..core.config import settings
-from ..core.security import get_current_user, create_access_token
+from .users import get_current_user  # Importé depuis users.py où il est défini
 from ..models.user import Utilisateur, Role, RoleEnum, UtilisateurEcole
 from ..models.ecole import (
     Ecole,
@@ -490,14 +490,48 @@ async def create_ecole(
     await db.refresh(new_admin)
 
     # -------------------------------------------------------------------------
-    # 5. Notification SMS/Email (TODO: intégrer avec communication-service)
+    # 5. Notification SMS/Email via le service de notifications
     # -------------------------------------------------------------------------
-    # Pour l'instant, on simule l'envoi
-    notifications_envoyees = {
-        "sms": False,  # TODO: Intégrer avec Orange/Airtel SMS Gateway
-        "email": False,  # TODO: Intégrer avec email service
-        "whatsapp": False,  # TODO: Intégrer avec WhatsApp Business API
-    }
+    from ..services.notifications import notification_service
+
+    try:
+        # Envoyer les notifications d'activation sur tous les canaux
+        notification_results = await notification_service.send_activation_notifications(
+            phone=ecole_data.admin.telephone,
+            email=ecole_data.admin.email,
+            school_name=ecole_data.nom,
+            admin_name=f"{ecole_data.admin.prenom} {ecole_data.admin.nom}",
+            temp_password=temp_password,
+            activation_link=f"https://taasisi.com/activate?token={new_ecole.uuid}",
+        )
+
+        # Convertir les résultats en dict pour la réponse
+        notifications_envoyees = {
+            "sms": (
+                notification_results.get("sms", {}).success
+                if "sms" in str(notification_results)
+                else False
+            ),
+            "email": (
+                notification_results.get("email", {}).success
+                if "email" in str(notification_results)
+                else False
+            ),
+            "whatsapp": False,  # TODO: Intégrer WhatsApp Business API
+        }
+
+        # Vérifier si au moins un canal a fonctionné
+        for channel, result in notification_results.items():
+            if result.success:
+                notifications_envoyees[channel.value] = True
+            else:
+                logger.warning(
+                    f"Échec notification {channel.value}: {result.error_message}"
+                )
+
+    except Exception as e:
+        logger.error(f"Erreur lors de l'envoi des notifications: {str(e)}")
+        notifications_envoyees = {"sms": False, "email": False, "whatsapp": False}
 
     logger.info(f"École créée : {new_ecole.nom} (ID: {new_ecole.id})")
     logger.info(f"Admin créé : {new_admin.email} avec mot de passe temporaire")

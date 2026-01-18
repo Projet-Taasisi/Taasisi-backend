@@ -208,6 +208,16 @@ async def init_db():
     """
     from ..models.user import Base  # Import du Base pour créer les tables
 
+    # Import des modèles SuperAdmin pour qu'ils soient inclus dans create_all
+    from ..models.ecole import (
+        Ecole,
+        Abonnement,
+        Paiement,
+        SuperAdmin,
+        AuditLog,
+        Broadcast,
+    )
+
     start_time = time.time()
     logger.info("Initializing database connection")
     try:
