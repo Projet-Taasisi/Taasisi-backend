@@ -50,6 +50,8 @@ class ReportingSecurityMiddleware(BaseHTTPMiddleware):
             "/api/monitoring/stats",
             "/api/monitoring/status",
             "/api/monitoring/realtime",
+            "/api/monitoring/live",
+            "/api/monitoring/logs/live",
         }
 
         # Endpoints sensibles nécessitant un audit renforcé

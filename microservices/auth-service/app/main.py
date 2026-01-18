@@ -12,6 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.auth import router as auth_router
 from app.api.users import router as users_router
+from app.api.monitoring import router as monitoring_router
 from app.core.cache import close_redis_pool, get_redis, init_redis_pool
 from app.core.config import settings
 from app.core.messaging import close_rabbitmq, init_rabbitmq, publish_event
@@ -80,6 +81,7 @@ setup_prometheus_metrics(app)
 # Inclusion des routeurs de l'API
 app.include_router(auth_router, prefix="/api/auth", tags=["Authentication"])
 app.include_router(users_router, prefix="/api/users", tags=["Users"])
+app.include_router(monitoring_router, prefix="/api", tags=["Monitoring"])
 
 
 @app.on_event("startup")

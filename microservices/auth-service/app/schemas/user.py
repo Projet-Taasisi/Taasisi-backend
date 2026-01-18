@@ -91,6 +91,7 @@ class UtilisateurMiseAJour(BaseModel):
     prenom: Optional[str] = None
     nom: Optional[str] = None
     numero_telephone: Optional[str] = None
+    mot_de_passe: Optional[str] = Field(None, min_length=8)
     statut: Optional[StatutUtilisateur] = None
     est_actif: Optional[bool] = None
     roles: Optional[List[UserRole]] = None
