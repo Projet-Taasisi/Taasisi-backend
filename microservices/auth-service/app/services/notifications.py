@@ -2,12 +2,15 @@
 Service de notifications pour le module SuperAdmin Taasisi.
 
 Ce module gère l'envoi de notifications aux administrateurs d'écoles :
-- SMS via les API Mobile Money (Orange, Airtel, M-Pesa) - À intégrer
+- SMS via les API Mobile Money (Orange, Airtel, M-Pesa, Vodacom) - À intégrer
 - Email via SMTP ou service tiers (SendGrid, Mailgun) - À intégrer
 - WhatsApp via WhatsApp Business API - À intégrer
 
 Pour la RDC, les canaux prioritaires sont :
 1. SMS (le plus fiable, fonctionne même sans internet)
+   - Orange Money (Orange RDC)
+   - Airtel Money (Airtel RDC)
+   - M-Pesa (Vodacom RDC) - très populaire à l'Est
 2. WhatsApp (très populaire, mais nécessite data)
 3. Email (moins utilisé, mais nécessaire pour les professionnels)
 
@@ -75,10 +78,11 @@ class SMSProvider(ABC):
     """
     Interface abstraite pour les fournisseurs SMS.
 
-    Implémentations prévues :
-    - OrangeSMSProvider : Orange Money API
-    - AirtelSMSProvider : Airtel Money API
-    - TwilioSMSProvider : Twilio (international)
+    Implémentations prévues pour la RDC :
+    - OrangeSMSProvider : Orange Money API (Orange RDC)
+    - AirtelSMSProvider : Airtel Money API (Airtel RDC)
+    - MPesaSMSProvider : M-Pesa API (Vodacom RDC) - populaire à l'Est
+    - TwilioSMSProvider : Twilio (backup international)
     """
 
     @abstractmethod
