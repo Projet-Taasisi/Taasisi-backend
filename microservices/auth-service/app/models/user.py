@@ -47,11 +47,11 @@ class RoleEnum(enum.Enum):
 class StatutUtilisateurEnum(enum.Enum):
     """Énumération des statuts possibles pour un utilisateur."""
 
-    EN_ATTENTE = "en_attente"
-    ACTIF = "actif"
-    INACTIF = "inactif"
-    SUSPENDU = "suspendu"
-    SUPPRIME = "supprime"
+    EN_ATTENTE = "EN_ATTENTE"
+    ACTIF = "ACTIF"
+    INACTIF = "INACTIF"
+    SUSPENDU = "SUSPENDU"
+    SUPPRIME = "SUPPRIME"
 
 
 # Table d'association pour les rôles des utilisateurs
