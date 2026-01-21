@@ -129,6 +129,7 @@ class ActionAudit(str, Enum):
     PAIEMENT_ENREGISTRE = "PAIEMENT_ENREGISTRE"
     BROADCAST_ENVOYE = "BROADCAST_ENVOYE"
     LOGIN_SUPERADMIN = "LOGIN_SUPERADMIN"
+    TEAM_MEMBER_CREATED = "TEAM_MEMBER_CREATED"
     TENTATIVE_NON_AUTORISEE = "TENTATIVE_NON_AUTORISEE"
 
 
@@ -468,6 +469,35 @@ class PaiementCreate(BaseModel):
     note: Optional[str] = None
 
 
+class PaiementResponse(BaseModel):
+    """Schéma de réponse pour un paiement."""
+
+    id: int
+    ecole_id: int
+    ecole_nom: str
+    montant: float
+    devise: str
+    methode: str
+    statut: str
+    reference_externe: Optional[str] = None
+    date_paiement: date
+    date_creation: datetime
+    note: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+
+class PaiementListResponse(BaseModel):
+    """Schéma de réponse paginée pour les paiements."""
+
+    total: int
+    page: int
+    limit: int
+    paiements: List[PaiementResponse]
+    statistiques: Dict[str, Any]  # revenus totaux, confirmés, en attente
+
+
 class DashboardFacturationResponse(BaseModel):
     """Schéma de réponse pour le dashboard de facturation."""
 
@@ -520,6 +550,7 @@ class DashboardSuperAdminResponse(BaseModel):
     croissance: Dict[str, Any]
     alertes: Dict[str, int]
     repartition_geographique: List[Dict[str, Any]]
+    ecoles_par_pack: Dict[str, int] = {}
 
 
 # =============================================================================
@@ -555,3 +586,86 @@ class BroadcastResponse(BaseModel):
     broadcast_id: str
     destinataires: Dict[str, int]
     statut_envoi: Dict[str, str]
+
+
+# =============================================================================
+# SCHÉMAS - Gestion Équipe SuperAdmin
+# =============================================================================
+
+
+class TeamMemberCreate(BaseModel):
+    """
+    Schéma pour créer un nouveau membre de l'équipe SuperAdmin.
+
+    RÉSERVÉ AU NIVEAU MASTER UNIQUEMENT.
+
+    Le nouveau membre sera :
+    - Créé en tant qu'Utilisateur avec rôle SUPER_ADMINISTRATEUR
+    - Ajouté à la table superadmins avec le niveau spécifié
+    - Recevra un email avec ses credentials
+    """
+
+    email: EmailStr = Field(..., description="Email professionnel du membre")
+    prenom: str = Field(..., min_length=2, max_length=50, description="Prénom")
+    nom: str = Field(..., min_length=2, max_length=50, description="Nom")
+    niveau: SuperAdminLevel = Field(
+        ..., description="Niveau d'accès (MASTER, CTO, BACKEND, DEVOPS, FRONTEND)"
+    )
+    telephone: Optional[str] = Field(
+        None,
+        pattern=r"^\+243\d{9}$",
+        description="Numéro optionnel au format +243XXXXXXXXX",
+    )
+    note_interne: Optional[str] = Field(
+        None,
+        max_length=500,
+        description="Note interne sur ce membre (ex: date de départ prévue)",
+    )
+
+
+class TeamMemberUpdate(BaseModel):
+    """Schéma pour mettre à jour un membre de l'équipe."""
+
+    niveau: Optional[SuperAdminLevel] = Field(
+        None, description="Nouveau niveau d'accès"
+    )
+    est_actif: Optional[bool] = Field(None, description="Activer/désactiver le compte")
+    note_interne: Optional[str] = Field(None, max_length=500)
+
+
+class TeamMemberResponse(BaseModel):
+    """Schéma de réponse pour un membre de l'équipe."""
+
+    id: int
+    utilisateur_id: int
+    email: str
+    prenom: str
+    nom: str
+    nom_complet: str
+    niveau: SuperAdminLevel
+    est_actif: bool = True
+    date_creation: datetime
+    derniere_action: Optional[datetime] = None
+    note_interne: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+
+class TeamMemberListResponse(BaseModel):
+    """Schéma de réponse pour la liste de l'équipe."""
+
+    total: int
+    membres: List[TeamMemberResponse]
+    par_niveau: Dict[str, int]  # Comptage par niveau
+
+
+class TeamMemberCreateResponse(BaseModel):
+    """Schéma de réponse après création d'un membre."""
+
+    success: bool
+    membre: TeamMemberResponse
+    mot_de_passe_temporaire: str
+    message: str = (
+        "Membre créé avec succès. Mot de passe à transmettre de façon sécurisée."
+    )

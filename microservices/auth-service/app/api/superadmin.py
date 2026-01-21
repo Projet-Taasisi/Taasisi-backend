@@ -38,7 +38,13 @@ import logging
 from ..db.session import get_db
 from ..core.config import settings
 from .users import get_current_user  # Importé depuis users.py où il est défini
-from ..models.user import Utilisateur, Role, RoleEnum, UtilisateurEcole
+from ..models.user import (
+    Utilisateur,
+    Role,
+    RoleEnum,
+    UtilisateurEcole,
+    StatutUtilisateurEnum,
+)
 from ..models.ecole import (
     Ecole,
     Abonnement,
@@ -73,6 +79,21 @@ from ..schemas.superadmin import (
     ImpersonateResponse,
     ResetPasswordRequest,
     ResetPasswordResponse,
+    # Abonnements
+    AbonnementResponse,
+    AbonnementListResponse,
+    # Paiements
+    PaiementResponse,
+    PaiementListResponse,
+    # Audit Logs
+    AuditLogEntry,
+    AuditLogListResponse,
+    # Équipe SuperAdmin
+    TeamMemberCreate,
+    TeamMemberUpdate,
+    TeamMemberResponse,
+    TeamMemberListResponse,
+    TeamMemberCreateResponse,
     # Dashboard
     DashboardSuperAdminResponse,
 )
@@ -171,7 +192,7 @@ async def log_audit(
         criticite=criticite,
     )
     db.add(audit_entry)
-    await db.commit()
+    await db.flush()
     logger.info(f"Audit: {action.value} par {acteur.email} sur {cible_type}:{cible_id}")
 
 
@@ -414,6 +435,12 @@ async def create_ecole(
     # Construire le nom d'utilisateur à partir de l'email
     username = ecole_data.admin.email.split("@")[0]
 
+    # Assigner le rôle ADMIN_ECOLE
+    role_result = await db.execute(
+        select(Role).where(Role.nom == RoleEnum.ADMINISTRATEUR)
+    )
+    role = role_result.scalar_one_or_none()
+
     new_admin = Utilisateur(
         nom_utilisateur=username,
         email=ecole_data.admin.email,
@@ -422,20 +449,13 @@ async def create_ecole(
         nom=ecole_data.admin.nom,
         nom_complet=f"{ecole_data.admin.prenom} {ecole_data.admin.nom}",
         mot_de_passe_hash=hashed_password,
-        statut="actif",
+        statut=StatutUtilisateurEnum.ACTIF,
         est_actif=True,
         tenant_id=new_ecole.uuid,
+        roles=[role] if role else [],
     )
     db.add(new_admin)
     await db.flush()
-
-    # Assigner le rôle ADMIN_ECOLE
-    role_admin = await db.execute(
-        select(Role).where(Role.nom == RoleEnum.ADMINISTRATEUR)
-    )
-    role = role_admin.scalar_one_or_none()
-    if role:
-        new_admin.roles.append(role)
 
     # Lier l'admin à l'école
     new_ecole.admin_id = new_admin.id
@@ -982,6 +1002,14 @@ async def get_superadmin_dashboard(
         .limit(10)
     )
 
+    # Répartition par pack
+    packs_query = await db.execute(
+        select(Abonnement.pack, func.count(Abonnement.id))
+        .where(Abonnement.statut == StatutAbonnementEnum.ACTIF)
+        .group_by(Abonnement.pack)
+    )
+    ecoles_par_pack = {row[0].value: row[1] for row in packs_query.all()}
+
     return DashboardSuperAdminResponse(
         timestamp=datetime.now(timezone.utc),
         kpis={
@@ -1007,4 +1035,925 @@ async def get_superadmin_dashboard(
             {"province": row[0], "ecoles": row[1], "eleves": row[2] or 0}
             for row in repartition.all()
         ],
+        ecoles_par_pack=ecoles_par_pack,
     )
+
+
+# =============================================================================
+# ENDPOINTS - Historique des Paiements
+# =============================================================================
+
+
+@router.get(
+    "/paiements",
+    response_model=PaiementListResponse,
+    summary="Historique des paiements",
+    description="""
+    Retourne l'historique complet des paiements avec filtres.
+    
+    **Niveaux autorisés** : MASTER, CTO, BACKEND, DEVOPS (lecture)
+    
+    **Filtres disponibles** :
+    - statut : confirme, en_attente, echoue
+    - methode : mobile_money, virement, especes
+    - date_debut / date_fin : Filtrer par période
+    - ecole_id : Paiements d'une école spécifique
+    """,
+)
+async def list_paiements(
+    # Pagination
+    page: int = Query(1, ge=1, description="Numéro de page"),
+    limit: int = Query(20, ge=1, le=100, description="Nombre d'éléments par page"),
+    # Filtres
+    statut: Optional[str] = Query(None, description="Filtrer par statut"),
+    methode: Optional[str] = Query(None, description="Filtrer par méthode de paiement"),
+    ecole_id: Optional[int] = Query(None, description="Filtrer par école"),
+    date_debut: Optional[str] = Query(None, description="Date début (YYYY-MM-DD)"),
+    date_fin: Optional[str] = Query(None, description="Date fin (YYYY-MM-DD)"),
+    # Dépendances
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """Liste tous les paiements avec pagination et filtres."""
+
+    # Vérifier les permissions
+    superadmin = await verify_superadmin_level(
+        db,
+        current_user,
+        [
+            SuperAdminLevelEnum.MASTER,
+            SuperAdminLevelEnum.CTO,
+            SuperAdminLevelEnum.BACKEND,
+            SuperAdminLevelEnum.DEVOPS,
+        ],
+    )
+
+    # Construire la requête de base avec jointure sur Ecole pour récupérer le nom
+    query = select(Paiement).join(Abonnement).join(Ecole)
+
+    # Appliquer les filtres
+    if statut:
+        query = query.where(Paiement.statut == statut)
+
+    if methode:
+        query = query.where(Paiement.methode == methode)
+
+    if ecole_id:
+        query = query.join(Abonnement).where(Abonnement.ecole_id == ecole_id)
+
+    if date_debut:
+        try:
+            date_debut_obj = datetime.fromisoformat(date_debut).date()
+            query = query.where(Paiement.date_paiement >= date_debut_obj)
+        except ValueError:
+            raise HTTPException(
+                status_code=400,
+                detail="Format de date_debut invalide. Utilisez YYYY-MM-DD",
+            )
+
+    if date_fin:
+        try:
+            date_fin_obj = datetime.fromisoformat(date_fin).date()
+            query = query.where(Paiement.date_paiement <= date_fin_obj)
+        except ValueError:
+            raise HTTPException(
+                status_code=400,
+                detail="Format de date_fin invalide. Utilisez YYYY-MM-DD",
+            )
+
+    # Compter le total (avant pagination)
+    count_query = select(func.count()).select_from(query.subquery())
+    total_result = await db.execute(count_query)
+    total = total_result.scalar() or 0
+
+    # Appliquer le tri (par date de paiement décroissant par défaut)
+    query = query.order_by(Paiement.date_paiement.desc())
+
+    # Appliquer la pagination
+    offset = (page - 1) * limit
+    query = query.offset(offset).limit(limit)
+
+    # Charger les relations (Abonnement -> Ecole)
+    query = query.options(
+        selectinload(Paiement.abonnement).selectinload(Abonnement.ecole)
+    )
+
+    # Exécuter la requête
+    result = await db.execute(query)
+    paiements = result.scalars().all()
+
+    # Calculer les statistiques
+    # Total confirmé
+    stats_confirmes = await db.execute(
+        select(func.sum(Paiement.montant)).where(Paiement.statut == "confirme")
+    )
+    total_confirme = stats_confirmes.scalar() or 0.0
+
+    # Total en attente
+    stats_attente = await db.execute(
+        select(func.sum(Paiement.montant)).where(Paiement.statut == "en_attente")
+    )
+    total_attente = stats_attente.scalar() or 0.0
+
+    # Total échoué
+    stats_echec = await db.execute(
+        select(func.sum(Paiement.montant)).where(Paiement.statut == "echoue")
+    )
+    total_echec = stats_echec.scalar() or 0.0
+
+    # Construire la réponse
+    paiements_response = []
+    for paiement in paiements:
+        ecole_nom = (
+            paiement.abonnement.ecole.nom
+            if paiement.abonnement and paiement.abonnement.ecole
+            else "École inconnue"
+        )
+
+        paiements_response.append(
+            PaiementResponse(
+                id=paiement.id,
+                ecole_id=paiement.abonnement.ecole_id if paiement.abonnement else 0,
+                ecole_nom=ecole_nom,
+                montant=paiement.montant,
+                devise=paiement.devise,
+                methode=paiement.methode,
+                statut=paiement.statut,
+                reference_externe=paiement.reference_externe,
+                date_paiement=paiement.date_paiement,
+                date_creation=paiement.date_creation,
+                note=paiement.note,
+            )
+        )
+
+    return PaiementListResponse(
+        total=total,
+        page=page,
+        limit=limit,
+        paiements=paiements_response,
+        statistiques={
+            "total_confirme_usd": total_confirme,
+            "total_en_attente_usd": total_attente,
+            "total_echoue_usd": total_echec,
+            "nombre_confirmes": len([p for p in paiements if p.statut == "confirme"]),
+            "nombre_en_attente": len(
+                [p for p in paiements if p.statut == "en_attente"]
+            ),
+        },
+    )
+
+
+# =============================================================================
+# ENDPOINTS - Gestion des Abonnements
+# =============================================================================
+
+
+@router.get(
+    "/abonnements",
+    response_model=AbonnementListResponse,
+    summary="Liste des abonnements",
+    description="""
+    Retourne la liste de tous les abonnements avec filtres.
+    
+    **Niveaux autorisés** : MASTER, CTO, BACKEND, DEVOPS (lecture)
+    
+    **Filtres disponibles** :
+    - pack : starter, pro, enterprise
+    - statut : actif, essai, expire, suspendu
+    - expiration_proche : true/false (expire dans les 30 jours)
+    """,
+)
+async def list_abonnements(
+    # Filtres
+    pack: Optional[str] = Query(None, description="Filtrer par pack"),
+    statut: Optional[str] = Query(None, description="Filtrer par statut"),
+    expiration_proche: bool = Query(False, description="Abonnements expirant bientôt"),
+    # Dépendances
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """Liste tous les abonnements avec leurs infos écoles."""
+
+    # Vérifier les permissions
+    superadmin = await verify_superadmin_level(
+        db,
+        current_user,
+        [
+            SuperAdminLevelEnum.MASTER,
+            SuperAdminLevelEnum.CTO,
+            SuperAdminLevelEnum.BACKEND,
+            SuperAdminLevelEnum.DEVOPS,
+        ],
+    )
+
+    # Construire la requête de base avec jointure sur Ecole
+    query = select(Abonnement).join(Ecole).options(selectinload(Abonnement.ecole))
+
+    # Appliquer les filtres
+    if pack:
+        query = query.where(Abonnement.pack == PackAbonnementEnum(pack))
+
+    if statut:
+        query = query.where(Abonnement.statut == StatutAbonnementEnum(statut))
+
+    if expiration_proche:
+        # Abonnements expirant dans les 30 prochains jours
+        date_limite = datetime.now(timezone.utc).date() + timedelta(days=30)
+        query = query.where(Abonnement.date_fin <= date_limite)
+        query = query.where(Abonnement.date_fin >= datetime.now(timezone.utc).date())
+
+    # Exclure les abonnements des écoles supprimées
+    query = query.where(Ecole.statut != StatutEcoleEnum.SUPPRIME)
+
+    # Trier par date de fin
+    query = query.order_by(Abonnement.date_fin.asc())
+
+    # Exécuter la requête
+    result = await db.execute(query)
+    abonnements = result.scalars().all()
+
+    # Calculer le MRR (Monthly Recurring Revenue)
+    mrr_result = await db.execute(
+        select(func.sum(Abonnement.montant_mensuel_usd)).where(
+            Abonnement.statut == StatutAbonnementEnum.ACTIF
+        )
+    )
+    mrr = mrr_result.scalar() or 0.0
+
+    # Calculer les alertes
+    # Abos expirant dans 7 jours
+    date_7j = datetime.now(timezone.utc).date() + timedelta(days=7)
+    expire_7j_result = await db.execute(
+        select(func.count())
+        .select_from(Abonnement)
+        .where(Abonnement.date_fin <= date_7j)
+        .where(Abonnement.date_fin >= datetime.now(timezone.utc).date())
+    )
+    expire_7j = expire_7j_result.scalar() or 0
+
+    # Abos expirés
+    expire_result = await db.execute(
+        select(func.count())
+        .select_from(Abonnement)
+        .where(Abonnement.date_fin < datetime.now(timezone.utc).date())
+        .where(Abonnement.statut != StatutAbonnementEnum.EXPIRE)
+    )
+    expires = expire_result.scalar() or 0
+
+    # Construire la réponse
+    abonnements_response = []
+    for abo in abonnements:
+        ecole = abo.ecole
+        jours_restants = (
+            (abo.date_fin - datetime.now(timezone.utc).date()).days
+            if abo.date_fin
+            else 0
+        )
+
+        abonnements_response.append(
+            AbonnementResponse(
+                ecole_id=ecole.id if ecole else 0,
+                ecole_nom=ecole.nom if ecole else "École inconnue",
+                pack=PackAbonnement(abo.pack.value),
+                statut=abo.statut.value,
+                date_debut=abo.date_debut,
+                date_fin=abo.date_fin,
+                jours_restants=max(0, jours_restants),
+                montant_mensuel_usd=abo.montant_mensuel_usd,
+                paiement_en_retard=jours_restants < 0,
+            )
+        )
+
+    return AbonnementListResponse(
+        total=len(abonnements_response),
+        revenus_mensuels_usd=mrr,
+        abonnements=abonnements_response,
+        alertes={
+            "expirent_7_jours": expire_7j,
+            "deja_expires": expires,
+            "total_essai": len(
+                [a for a in abonnements if a.statut == StatutAbonnementEnum.ESSAI]
+            ),
+        },
+    )
+
+
+# =============================================================================
+# ENDPOINTS - Logs d'Audit
+# =============================================================================
+
+
+@router.get(
+    "/audit-logs",
+    response_model=AuditLogListResponse,
+    summary="Logs d'audit SuperAdmin",
+    description="""
+    Retourne les logs d'audit des actions SuperAdmin.
+    
+    **Niveaux autorisés** : MASTER, CTO, BACKEND (tous), DEVOPS (lecture limité)
+    
+    **Filtres disponibles** :
+    - action : Type d'action (ECOLE_CREEE, IMPERSONNALISATION, etc.)
+    - criticite : info, warning, critical
+    - acteur_id : ID du SuperAdmin
+    - date_debut / date_fin : Période
+    """,
+)
+async def list_audit_logs(
+    # Pagination
+    page: int = Query(1, ge=1, description="Numéro de page"),
+    limit: int = Query(50, ge=1, le=200, description="Nombre par page"),
+    # Filtres
+    action: Optional[str] = Query(None, description="Filtrer par type d'action"),
+    criticite: Optional[str] = Query(None, description="Filtrer par criticité"),
+    acteur_id: Optional[int] = Query(None, description="Filtrer par SuperAdmin"),
+    ecole_id: Optional[int] = Query(
+        None, description="Actions sur une école spécifique"
+    ),
+    date_debut: Optional[str] = Query(None, description="Date début (YYYY-MM-DD)"),
+    date_fin: Optional[str] = Query(None, description="Date fin (YYYY-MM-DD)"),
+    # Dépendances
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """Liste les logs d'audit avec filtres et pagination."""
+
+    # Vérifier les permissions
+    superadmin = await verify_superadmin_level(
+        db,
+        current_user,
+        [
+            SuperAdminLevelEnum.MASTER,
+            SuperAdminLevelEnum.CTO,
+            SuperAdminLevelEnum.BACKEND,
+            SuperAdminLevelEnum.DEVOPS,
+        ],
+    )
+
+    # Construire la requête de base
+    query = select(AuditLog)
+
+    # Appliquer les filtres
+    if action:
+        query = query.where(AuditLog.action == ActionAuditEnum(action))
+
+    if criticite:
+        query = query.where(AuditLog.criticite == CriticiteAuditEnum(criticite))
+
+    if acteur_id:
+        query = query.where(AuditLog.acteur_id == acteur_id)
+
+    if ecole_id:
+        query = query.where(AuditLog.cible_id == ecole_id)
+        query = query.where(AuditLog.cible_type == "ecole")
+
+    if date_debut:
+        try:
+            date_debut_obj = datetime.fromisoformat(date_debut)
+            query = query.where(AuditLog.date_action >= date_debut_obj)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Format date_debut invalide")
+
+    if date_fin:
+        try:
+            date_fin_obj = datetime.fromisoformat(date_fin)
+            query = query.where(AuditLog.date_action <= date_fin_obj)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Format date_fin invalide")
+
+    # Compter le total
+    count_query = select(func.count()).select_from(query.subquery())
+    total_result = await db.execute(count_query)
+    total = total_result.scalar() or 0
+
+    # Trier par date décroissante
+    query = query.order_by(AuditLog.date_action.desc())
+
+    # Pagination
+    offset = (page - 1) * limit
+    query = query.offset(offset).limit(limit)
+
+    # Exécuter
+    result = await db.execute(query)
+    logs = result.scalars().all()
+
+    # Construire la réponse
+    logs_response = []
+    for log in logs:
+        logs_response.append(
+            AuditLogEntry(
+                id=log.id,
+                timestamp=log.date_action,
+                acteur={
+                    "id": log.acteur_id,
+                    "email": log.acteur_email,
+                    "niveau": log.acteur_niveau.value if log.acteur_niveau else None,
+                },
+                action=log.action.value,
+                cible=(
+                    {
+                        "type": log.cible_type,
+                        "id": log.cible_id,
+                        "nom": log.cible_nom,
+                    }
+                    if log.cible_type
+                    else None
+                ),
+                details=log.details or {},
+                ip_address=log.ip_address or "N/A",
+                user_agent=log.user_agent,
+                criticite=log.criticite.value,
+            )
+        )
+
+    return AuditLogListResponse(
+        total=total,
+        logs=logs_response,
+    )
+
+
+# =============================================================================
+# ENDPOINTS - Gestion Équipe SuperAdmin
+# =============================================================================
+
+
+@router.get(
+    "/team",
+    response_model=TeamMemberListResponse,
+    summary="Liste l'équipe SuperAdmin",
+    description="""
+    Retourne la liste de tous les membres de l'équipe SuperAdmin.
+    
+    **Niveaux autorisés** : MASTER, CTO
+    """,
+)
+async def list_team_members(
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """Liste tous les membres de l'équipe SuperAdmin."""
+
+    # Vérifier les permissions (MASTER ou CTO)
+    await verify_superadmin_level(
+        db,
+        current_user,
+        [SuperAdminLevelEnum.MASTER, SuperAdminLevelEnum.CTO],
+    )
+
+    # Récupérer tous les SuperAdmins avec leurs Utilisateurs (non supprimés)
+    result = await db.execute(
+        select(SuperAdmin)
+        .join(SuperAdmin.utilisateur)
+        .where(Utilisateur.est_supprime == False)
+        .options(selectinload(SuperAdmin.utilisateur))
+    )
+    superadmins = result.scalars().all()
+
+    # Comptage par niveau
+    par_niveau = {level.value: 0 for level in SuperAdminLevelEnum}
+    for sa in superadmins:
+        par_niveau[sa.niveau.value] += 1
+
+    # Construire la réponse
+    membres_response = []
+    for sa in superadmins:
+        user = sa.utilisateur
+        membres_response.append(
+            TeamMemberResponse(
+                id=sa.id,
+                utilisateur_id=user.id if user else 0,
+                email=user.email if user else "N/A",
+                prenom=user.prenom if user else "N/A",
+                nom=user.nom if user else "N/A",
+                nom_complet=user.nom_complet if user else "N/A",
+                niveau=SuperAdminLevel(sa.niveau.value),
+                est_actif=user.est_actif if user else False,
+                date_creation=sa.cree_le,
+                derniere_action=sa.derniere_action,
+                note_interne=None,  # Pas exposé dans la liste
+            )
+        )
+
+    return TeamMemberListResponse(
+        total=len(membres_response),
+        membres=membres_response,
+        par_niveau=par_niveau,
+    )
+
+
+@router.post(
+    "/team",
+    response_model=TeamMemberCreateResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Créer un membre SuperAdmin",
+    description="""
+    Crée un nouveau membre de l'équipe SuperAdmin.
+    
+    **RÉSERVÉ AU NIVEAU MASTER UNIQUEMENT.**
+    
+    Actions automatiques :
+    1. Création du compte Utilisateur
+    2. Attribution du rôle SUPER_ADMINISTRATEUR
+    3. Création de l'entrée SuperAdmin avec le niveau
+    4. Génération du mot de passe temporaire
+    5. Log dans AuditLog
+    """,
+)
+async def create_team_member(
+    member_data: TeamMemberCreate,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """Crée un nouveau membre de l'équipe SuperAdmin."""
+
+    # UNIQUEMENT MASTER peut créer des SuperAdmins
+    superadmin = await verify_superadmin_level(
+        db,
+        current_user,
+        [SuperAdminLevelEnum.MASTER],
+    )
+
+    # Vérifier que l'email n'existe pas déjà
+    existing = await db.execute(
+        select(Utilisateur).where(Utilisateur.email == member_data.email)
+    )
+    if existing.scalar_one_or_none():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Un utilisateur avec l'email {member_data.email} existe déjà",
+        )
+
+    # Générer le mot de passe temporaire
+    temp_password = generate_temp_password()
+
+    # Hasher le mot de passe
+    from ..core.security import get_password_hash
+
+    hashed_password = get_password_hash(temp_password)
+
+    # Récupérer le rôle SUPER_ADMINISTRATEUR AVANT de créer l'utilisateur
+    from ..models.user import Role, RoleEnum
+
+    role_result = await db.execute(
+        select(Role).where(Role.nom == RoleEnum.SUPER_ADMINISTRATEUR)
+    )
+    role = role_result.scalar_one_or_none()
+
+    # Créer l'Utilisateur
+    from ..models.user import StatutUtilisateurEnum
+
+    new_user = Utilisateur(
+        nom_utilisateur=member_data.email.split("@")[0],
+        email=member_data.email,
+        numero_telephone=member_data.telephone,
+        prenom=member_data.prenom,
+        nom=member_data.nom,
+        nom_complet=f"{member_data.prenom} {member_data.nom}",
+        mot_de_passe_hash=hashed_password,
+        statut=StatutUtilisateurEnum.ACTIF,
+        est_actif=True,
+        roles=[role] if role else [],
+    )
+    db.add(new_user)
+    await db.flush()
+
+    # Créer l'entrée SuperAdmin
+    new_superadmin = SuperAdmin(
+        utilisateur_id=new_user.id,
+        niveau=SuperAdminLevelEnum(member_data.niveau.value),
+    )
+    db.add(new_superadmin)
+    await db.flush()
+
+    # Log l'action
+    await log_audit(
+        db=db,
+        acteur=current_user,
+        superadmin=superadmin,
+        action=ActionAuditEnum.TEAM_MEMBER_CREATED,
+        request=request,
+        cible_type="superadmin",
+        cible_id=new_superadmin.id,
+        cible_nom=f"{member_data.prenom} {member_data.nom} ({member_data.niveau.value})",
+        details={
+            "email": member_data.email,
+            "niveau": member_data.niveau.value,
+        },
+        criticite=CriticiteAuditEnum.WARNING,
+    )
+
+    await db.commit()
+    await db.refresh(new_superadmin)
+
+    logger.info(
+        f"SuperAdmin créé : {member_data.email} avec niveau {member_data.niveau.value}"
+    )
+
+    return TeamMemberCreateResponse(
+        success=True,
+        membre=TeamMemberResponse(
+            id=new_superadmin.id,
+            utilisateur_id=new_user.id,
+            email=new_user.email,
+            prenom=new_user.prenom,
+            nom=new_user.nom,
+            nom_complet=new_user.nom_complet,
+            niveau=member_data.niveau,
+            est_actif=True,
+            date_creation=new_superadmin.cree_le or datetime.now(timezone.utc),
+            derniere_action=None,
+            note_interne=member_data.note_interne,
+        ),
+        mot_de_passe_temporaire=temp_password,
+        message="Membre créé avec succès. Transmettez le mot de passe de façon sécurisée.",
+    )
+
+
+@router.put(
+    "/team/{member_id}",
+    response_model=TeamMemberResponse,
+    summary="Modifier un membre SuperAdmin",
+    description="""
+    Met à jour les informations d'un membre de l'équipe.
+    
+    **Niveaux autorisés** : MASTER (peut tout modifier), CTO (peut modifier BACKEND, DEVOPS, FRONTEND)
+    """,
+)
+async def update_team_member(
+    member_id: int,
+    update_data: TeamMemberUpdate,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """Met à jour un membre de l'équipe SuperAdmin."""
+
+    # Vérifier les permissions
+    superadmin = await verify_superadmin_level(
+        db,
+        current_user,
+        [SuperAdminLevelEnum.MASTER, SuperAdminLevelEnum.CTO],
+    )
+
+    # Récupérer le membre à modifier
+    result = await db.execute(
+        select(SuperAdmin)
+        .where(SuperAdmin.id == member_id)
+        .options(selectinload(SuperAdmin.utilisateur))
+    )
+    member = result.scalar_one_or_none()
+
+    if not member:
+        raise HTTPException(status_code=404, detail="Membre non trouvé")
+
+    # Vérifier que CTO ne peut pas modifier MASTER ou autre CTO
+    if superadmin.niveau == SuperAdminLevelEnum.CTO:
+        if member.niveau in [SuperAdminLevelEnum.MASTER, SuperAdminLevelEnum.CTO]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Seul MASTER peut modifier un CTO ou MASTER",
+            )
+
+    # Appliquer les modifications
+    if update_data.niveau is not None:
+        # MASTER requis pour promouvoir quelqu'un en CTO/MASTER
+        if update_data.niveau.value in ["LEVEL_MASTER", "LEVEL_CTO"]:
+            if superadmin.niveau != SuperAdminLevelEnum.MASTER:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Seul MASTER peut promouvoir en CTO ou MASTER",
+                )
+        member.niveau = SuperAdminLevelEnum(update_data.niveau.value)
+
+    if update_data.est_actif is not None:
+        member.utilisateur.est_actif = update_data.est_actif
+        # Synchroniser le statut
+        member.utilisateur.statut = (
+            StatutUtilisateurEnum.ACTIF
+            if update_data.est_actif
+            else StatutUtilisateurEnum.INACTIF
+        )
+
+    await db.commit()
+    await db.refresh(member)
+
+    return TeamMemberResponse(
+        id=member.id,
+        utilisateur_id=member.utilisateur.id,
+        email=member.utilisateur.email,
+        prenom=member.utilisateur.prenom,
+        nom=member.utilisateur.nom,
+        nom_complet=member.utilisateur.nom_complet,
+        niveau=SuperAdminLevel(member.niveau.value),
+        est_actif=member.utilisateur.est_actif,
+        date_creation=member.cree_le,
+        derniere_action=member.derniere_action,
+        note_interne=update_data.note_interne,
+    )
+
+
+@router.delete(
+    "/team/{member_id}",
+    summary="Désactiver un membre SuperAdmin",
+    description="""
+    Désactive un membre de l'équipe (soft delete).
+    
+    **RÉSERVÉ AU NIVEAU MASTER UNIQUEMENT.**
+    
+    Le compte utilisateur est désactivé mais pas supprimé.
+    """,
+)
+async def delete_team_member(
+    member_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """Désactive un membre de l'équipe SuperAdmin."""
+
+    # UNIQUEMENT MASTER
+    superadmin = await verify_superadmin_level(
+        db,
+        current_user,
+        [SuperAdminLevelEnum.MASTER],
+    )
+
+    # Récupérer le membre
+    result = await db.execute(
+        select(SuperAdmin)
+        .where(SuperAdmin.id == member_id)
+        .options(selectinload(SuperAdmin.utilisateur))
+    )
+    member = result.scalar_one_or_none()
+
+    if not member:
+        raise HTTPException(status_code=404, detail="Membre non trouvé")
+
+    # Ne pas se désactiver soi-même
+    if member.utilisateur_id == current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Vous ne pouvez pas vous désactiver vous-même",
+        )
+
+    # Désactiver et marquer comme supprimé (soft delete)
+    member.utilisateur.est_actif = False
+    member.utilisateur.est_supprime = True
+    member.utilisateur.statut = StatutUtilisateurEnum.SUPPRIME
+
+    # Log l'action
+    await log_audit(
+        db=db,
+        acteur=current_user,
+        superadmin=superadmin,
+        action=ActionAuditEnum.ECOLE_SUPPRIMEE,  # TODO: Ajouter TEAM_MEMBER_DELETED
+        request=request,
+        cible_type="superadmin",
+        cible_id=member.id,
+        cible_nom=member.utilisateur.nom_complet,
+        details={"email": member.utilisateur.email},
+        criticite=CriticiteAuditEnum.CRITICAL,
+    )
+
+    await db.commit()
+
+    logger.info(f"SuperAdmin désactivé : {member.utilisateur.email}")
+
+    return {
+        "success": True,
+        "message": f"Membre {member.utilisateur.nom_complet} désactivé avec succès",
+    }
+
+
+# =============================================================================
+# ENDPOINT - Profil SuperAdmin Connecté (/me)
+# =============================================================================
+
+
+@router.get(
+    "/me",
+    summary="Obtenir le profil SuperAdmin connecté",
+    description="""
+    Retourne les informations du SuperAdmin actuellement connecté,
+    y compris son niveau d'accès pour le filtrage du sidebar.
+    
+    **Utilisé par le frontend pour :**
+    - Afficher le niveau dans l'interface
+    - Filtrer dynamiquement les menus selon les permissions
+    """,
+)
+async def get_current_superadmin_profile(
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """Récupère le profil du SuperAdmin connecté avec son niveau."""
+
+    # Récupérer l'entrée SuperAdmin
+    result = await db.execute(
+        select(SuperAdmin)
+        .options(selectinload(SuperAdmin.utilisateur))
+        .where(SuperAdmin.utilisateur_id == current_user.id)
+    )
+    superadmin = result.scalar_one_or_none()
+
+    if not superadmin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Vous n'êtes pas un SuperAdmin",
+        )
+
+    return {
+        "id": superadmin.id,
+        "utilisateur_id": current_user.id,
+        "email": current_user.email,
+        "prenom": current_user.prenom,
+        "nom": current_user.nom,
+        "nom_complet": current_user.nom_complet,
+        "niveau": superadmin.niveau.value,  # Ex: "LEVEL_FRONTEND"
+        "est_actif": current_user.est_actif,
+        "permissions": _get_permissions_for_level(superadmin.niveau),
+    }
+
+
+def _get_permissions_for_level(niveau) -> dict:
+    """Retourne les permissions pour un niveau SuperAdmin donné.
+    Supporte l'objet Enum ou la valeur string.
+    """
+
+    # Permissions communes à tous les niveaux
+    base_permissions = {
+        "dashboard": True,
+        "dashboard_v2": True,
+        "ecoles_list": True,
+        "ecoles_details": True,
+        "ecoles_stats": True,
+        "rapports": True,
+        "audit_logs": True,
+        "profil": True,
+    }
+
+    # Conversion en string si c'est un Enum pour faciliter le mapping
+    niveau_str = niveau.value if hasattr(niveau, "value") else str(niveau)
+
+    # Permissions par niveau (du plus restrictif au plus permissif)
+    level_permissions = {
+        "LEVEL_FRONTEND": {
+            **base_permissions,
+        },
+        "LEVEL_DEVOPS": {
+            **base_permissions,
+            "admins_list": True,
+            "monitoring": True,
+            "abonnements": True,
+            "paiements": True,
+            "impersonnalisation": True,
+        },
+        "LEVEL_BACKEND": {
+            **base_permissions,
+            "admins_list": True,
+            "admins_create": True,
+            "monitoring": True,
+            "abonnements": True,
+            "paiements": True,
+            "impersonnalisation": True,
+            "ecoles_create": True,
+            "ecoles_suspend": True,
+        },
+        "LEVEL_CTO": {
+            **base_permissions,
+            "admins_list": True,
+            "admins_create": True,
+            "admins_permissions": True,
+            "monitoring": True,
+            "configuration": True,
+            "abonnements": True,
+            "paiements": True,
+            "impersonnalisation": True,
+            "ecoles_create": True,
+            "ecoles_suspend": True,
+            "broadcast": True,
+            # team_management réservé au MASTER uniquement
+        },
+        "LEVEL_MASTER": {
+            **base_permissions,
+            "admins_list": True,
+            "admins_create": True,
+            "admins_permissions": True,
+            "monitoring": True,
+            "configuration": True,
+            "abonnements": True,
+            "paiements": True,
+            "impersonnalisation": True,
+            "ecoles_create": True,
+            "ecoles_suspend": True,
+            "ecoles_delete": True,
+            "broadcast": True,
+            "team_management": True,
+            "team_create": True,
+            "team_delete": True,
+            "system_maintenance": True,
+        },
+    }
+
+    return level_permissions.get(niveau_str, base_permissions)

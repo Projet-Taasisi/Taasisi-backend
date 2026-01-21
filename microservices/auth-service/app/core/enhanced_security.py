@@ -530,7 +530,7 @@ class EnhancedSecurityMiddleware:
             "/docs",
             "/redoc",
             "/openapi.json",
-            "/debug-auth", # Debug
+            "/debug-auth",  # Debug
             "/login",
             "/register",
             "/connexion/mot-de-passe",
@@ -538,6 +538,9 @@ class EnhancedSecurityMiddleware:
             "/inscrire",
             "/jeton/actualiser",
             "/deconnexion",
+            # Endpoints de monitoring internes (communication inter-services)
+            "/monitoring/active-users",
+            "/v1/monitoring/active-users",
         }
 
         path = request.url.path
@@ -589,19 +592,28 @@ class EnhancedSecurityMiddleware:
                 return
 
             if not tenant_id:
-                response = {
-                    "type": "http.response.start",
-                    "status": 400,
-                    "headers": [[b"content-type", b"application/json"]],
-                }
-                await send_wrapper(response)
-                await send(
-                    {
-                        "type": "http.response.body",
-                        "body": b'{"detail":"X-Tenant-ID missing"}',
-                    }
+                # Exempter les routes SuperAdmin de la vérification X-Tenant-ID
+                # Les SuperAdmins opèrent au niveau global et n'ont pas de tenant spécifique
+                is_superadmin_route = (
+                    "/superadmin" in path
+                    or "/api/v1/superadmin" in path
+                    or "/api/auth/api/v1/superadmin" in path
                 )
-                return
+
+                if not is_superadmin_route:
+                    response = {
+                        "type": "http.response.start",
+                        "status": 400,
+                        "headers": [[b"content-type", b"application/json"]],
+                    }
+                    await send_wrapper(response)
+                    await send(
+                        {
+                            "type": "http.response.body",
+                            "body": b'{"detail":"X-Tenant-ID missing"}',
+                        }
+                    )
+                    return
 
             # Extraire et valider le token
             try:
@@ -616,23 +628,31 @@ class EnhancedSecurityMiddleware:
                 # Valider le token JWT
                 payload = await self.security_manager.validate_jwt_token(token)
 
-                # Valider l'accès tenant
-                if not await self.security_manager.validate_tenant_access(
-                    payload, tenant_id
-                ):
-                    response = {
-                        "type": "http.response.start",
-                        "status": 403,
-                        "headers": [[b"content-type", b"application/json"]],
-                    }
-                    await send_wrapper(response)
-                    await send(
-                        {
-                            "type": "http.response.body",
-                            "body": b'{"detail":"Access denied for this tenant"}',
+                # Valider l'accès tenant (sauf pour les routes SuperAdmin)
+                is_superadmin_route = (
+                    "/superadmin" in path
+                    or "/api/v1/superadmin" in path
+                    or "/api/auth/api/v1/superadmin" in path
+                )
+
+                # Ne pas valider l'accès tenant pour les routes SuperAdmin
+                if not is_superadmin_route and tenant_id:
+                    if not await self.security_manager.validate_tenant_access(
+                        payload, tenant_id
+                    ):
+                        response = {
+                            "type": "http.response.start",
+                            "status": 403,
+                            "headers": [[b"content-type", b"application/json"]],
                         }
-                    )
-                    return
+                        await send_wrapper(response)
+                        await send(
+                            {
+                                "type": "http.response.body",
+                                "body": b'{"detail":"Access denied for this tenant"}',
+                            }
+                        )
+                        return
 
                 # Ajouter les informations utilisateur au scope
                 scope["user"] = payload
