@@ -12,6 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.auth import router as auth_router
 from app.api.users import router as users_router
+from app.api.monitoring import router as monitoring_router
 from app.core.cache import close_redis_pool, get_redis, init_redis_pool
 from app.core.config import settings
 from app.core.messaging import close_rabbitmq, init_rabbitmq, publish_event
@@ -78,8 +79,12 @@ app.add_middleware(RateLimitingMiddleware)
 setup_prometheus_metrics(app)
 
 # Inclusion des routeurs de l'API
-app.include_router(auth_router, prefix="/api/auth", tags=["Authentication"])
-app.include_router(users_router, prefix="/api/users", tags=["Users"])
+# Note: Le Gateway retire le préfixe /api, donc le service doit servir à la racine
+# ou le Gateway doit inclure le préfixe dans sa configuration cible.
+# Configuration actuelle: Gateway envoie "connexion/..." -> Service reçoit "connexion/..."
+app.include_router(auth_router, prefix="", tags=["Authentication"])
+app.include_router(users_router, prefix="/users", tags=["Users"]) # On garde /users pour séparer si nécessaire, ou "", à vérifier.
+app.include_router(monitoring_router, prefix="", tags=["Monitoring"])
 
 
 @app.on_event("startup")

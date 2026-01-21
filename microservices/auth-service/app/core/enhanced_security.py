@@ -522,18 +522,22 @@ class EnhancedSecurityMiddleware:
         request = Request(scope, receive)
 
         # Endpoints publics qui ne nécessitent pas d'authentification
+        # Note: Le Gateway retire le préfixe /api sans que le service le sache.
+        # Le service est monté à la racine maintenant.
         public_endpoints = {
             "/",
             "/health",
             "/docs",
             "/redoc",
             "/openapi.json",
-            "/api/auth/login",
-            "/api/auth/register",
-            "/api/auth/connexion/mot-de-passe",
-            "/api/auth/inscrire",
-            "/api/auth/jeton/actualiser",
-            "/api/auth/deconnexion",
+            "/debug-auth", # Debug
+            "/login",
+            "/register",
+            "/connexion/mot-de-passe",
+            "/connexion/mot-de-passe/",
+            "/inscrire",
+            "/jeton/actualiser",
+            "/deconnexion",
         }
 
         path = request.url.path

@@ -64,6 +64,7 @@ services:
       - AUTH_SERVICE_URL=http://auth-service:8001
       - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672/
       - REDIS_URL=redis://redis:6379/0
+      - JWT_SECRET_KEY=a-tres-longue-cle-secrete-aleatoire-pour-le-developpement
     env_file:
       - ../microservices/school-service/.env
     volumes:

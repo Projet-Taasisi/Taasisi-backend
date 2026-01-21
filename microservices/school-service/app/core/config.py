@@ -23,7 +23,7 @@ class Settings:
     CORS_ORIGINS: list[str] = _cors_origins_str.split(",")
 
     # JWT
-    SECRET_KEY: str = os.getenv("SECRET_KEY", "a_very_secret_key")
+    SECRET_KEY: str = os.getenv("JWT_SECRET_KEY", "votre_cle_secrete_jwt_a_changer_en_production")
     ALGORITHM: str = "HS256"
     _expire_minutes_str = os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30")
     ACCESS_TOKEN_EXPIRE_MINUTES: int = int(_expire_minutes_str)

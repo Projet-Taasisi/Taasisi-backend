@@ -15,11 +15,11 @@ from typing import Union, Optional
 
 # 2. IMPORTS TIERS
 # ==============================================================================
-from fastapi import APIRouter, Depends, HTTPException, status, Header
+from fastapi import APIRouter, Depends, HTTPException, status, Header, Request
 from jose import JWTError, jwt
 
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, text, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -104,6 +104,7 @@ async def authentifier_utilisateur_par_mot_de_passe(
                 getattr(db, "tenant_id", "inconnu"),
             )
             return None
+
 
         if not utilisateur.est_actif:
             logger.warning(
@@ -774,3 +775,122 @@ async def deconnexion(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Une erreur s'est produite lors de la déconnexion.",
         )
+
+@router.get("/debug-auth")
+async def debug_auth(request: Request, db: AsyncSession = Depends(get_db)):
+    """
+    Endpoint de diagnostic pour vérifier l'état de la base de données Auth et le middleware.
+    """
+    status_data = {
+        "status": "initializing",
+        "request_info": {
+            "path": request.url.path,
+            "base_url": str(request.base_url),
+            "headers": dict(request.headers)
+        },
+        "database": "unknown",
+        "admin_found": False,
+        "admin_details": None,
+        "total_users": 0
+    }
+    
+    try:
+        # 1. Vérifier la connexion DB
+        await db.execute(text("SELECT 1"))
+        status_data["database"] = "connected"
+        
+        # 2. Chercher l'admin
+        stmt = (
+            select(Utilisateur)
+            .where(Utilisateur.nom_utilisateur == "admin")
+            .options(selectinload(Utilisateur.roles))
+        )
+        result = await db.execute(stmt)
+        admin = result.scalars().first()
+        
+        if admin:
+            status_data["admin_found"] = True
+            try:
+                # Tentative d'accès sécurisée aux rôles
+                # Note: Si ça échoue encore avec greenlet, on l'attrape
+                status_data["admin_details"] = {
+                    "id": str(admin.uuid),
+                    "nom_utilisateur": admin.nom_utilisateur,
+                    "email": admin.email,
+                    "est_actif": admin.est_actif,
+                    "roles_raw": str(admin.roles) # Simple string conversion might work or crash
+                }
+            except Exception as e_roles:
+                 status_data["admin_details"] = {
+                    "id": str(admin.uuid),
+                    "error_roles": str(e_roles)
+                 }
+            
+        # 3. Compter les utilisateurs
+        count_stmt = select(func.count()).select_from(Utilisateur)
+        result_count = await db.execute(count_stmt)
+        status_data["total_users"] = result_count.scalar()
+        
+        status_data["status"] = "ok"
+        return status_data
+        
+    except Exception as e:
+        status_data["status"] = "error"
+        status_data["error"] = str(e)
+        return status_data
+
+
+@router.get("/fix-admin-roles-v2")
+async def fix_admin_roles_v2(db: AsyncSession = Depends(get_db)):
+    """
+    Temporary endpoint to force-fix admin roles v2.
+    """
+    try:
+        # 1. Fetch admin
+        stmt = select(Utilisateur).where(Utilisateur.nom_utilisateur == "admin").options(selectinload(Utilisateur.roles))
+        result = await db.execute(stmt)
+        admin = result.scalars().first()
+        
+        if not admin:
+            return {"status": "error", "message": "Admin user not found"}
+            
+        # 2. Fetch super_admin role
+        stmt_role = select(Role).where(Role.nom == RoleEnum.SUPER_ADMINISTRATEUR)
+        result_role = await db.execute(stmt_role)
+        super_admin_role = result_role.scalars().first()
+        
+        if not super_admin_role:
+             return {"status": "error", "message": "Super Admin role not found"}
+
+        # 3. Check and Assign
+        current_role_names = [r.nom for r in admin.roles]
+        
+        # Check by name string to be sure even if object instance differs
+        has_role = any(r.nom == RoleEnum.SUPER_ADMINISTRATEUR for r in admin.roles)
+        
+        if not has_role:
+            admin.roles.append(super_admin_role)
+            db.add(admin)
+            await db.commit()
+            await db.refresh(admin)
+            return {
+                "status": "fixed", 
+                "message": "Role assigned", 
+                "roles_before": str(current_role_names),
+                "roles_now": str([r.nom for r in admin.roles])
+            }
+        
+        return {
+            "status": "ok", 
+            "message": "Already has role", 
+            "roles": str(current_role_names)
+        }
+        
+    except Exception as e:
+        await db.rollback()
+        return {"status": "error", "message": str(e)}
+
+
+
+
+

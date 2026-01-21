@@ -2,7 +2,7 @@
 # Lance l'infrastructure (PostgreSQL, Redis, RabbitMQ) via Docker
 # puis demarre les services Python localement
 
-$BackendPath = $PSScriptRoot
+$BackendPath = Split-Path -Path $PSScriptRoot -Parent
 $DockerDir = "$BackendPath\docker"
 $VenvActivate = "$BackendPath\.venv\Scripts\Activate.ps1"
 
@@ -136,6 +136,7 @@ foreach ($service in $services) {
 `$env:JWT_ALGORITHM='HS256'
 `$env:JWT_EXPIRATION_MINUTES='30'
 `$env:RABBITMQ_URL='amqp://guest:guest@localhost:5672/'
+`$env:RABBITMQ_HOST='localhost'
 "@
     
     if ($service.RedisUrl) {

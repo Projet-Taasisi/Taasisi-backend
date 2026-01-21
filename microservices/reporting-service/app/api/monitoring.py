@@ -25,9 +25,14 @@ from app.utils.monitoring import (
     get_health_status,
     update_memory_usage,
     update_active_connections,
+    update_network_metrics,
+    update_db_metrics,
+    throughput_tracker,
 )
 from app.utils.security_monitoring import security_monitor
 from app.utils.cache import get_redis_client
+from app.db.database import engine
+from app.utils.service_client import user_service
 
 # Logger
 logger = logging.getLogger(settings.SERVICE_NAME)
@@ -40,32 +45,130 @@ router = APIRouter(prefix="/monitoring", tags=["Monitoring"])
 async def get_unified_metrics():
     """
     Retourne un ensemble unifié de métriques système, métier et performance au format JSON.
-    Idéal pour le tableau de bord frontend SystemMonitoring.tsx.
+    Idéal pour le tableau de bord frontend SystemPerformance.tsx et monitoring.
     """
     try:
-        # Métriques PSUtil
+        # 1. Métriques Système (CPU, RAM, Réseau) via PSUtil
         process = psutil.Process(os.getpid())
-        cpu_percent = psutil.cpu_percent(interval=None)
-        memory_info = process.memory_info()
+        cpu_percent = 0
+        try:
+            cpu_percent = psutil.cpu_percent(interval=None)
+        except:
+            pass
 
-        # Métriques métier
+        # Global memory stats
+        memory_usage_mb = 0
+        memory_total_mb = 0
+        memory_usage_percent = 0
+        memory_info_rss = 0
+        try:
+            memory_info = process.memory_info()
+            memory_info_rss = memory_info.rss
+            virtual_mem = psutil.virtual_memory()
+            memory_usage_mb = round(virtual_mem.used / 1024 / 1024, 2)
+            memory_total_mb = round(virtual_mem.total / 1024 / 1024, 2)
+            memory_usage_percent = virtual_mem.percent
+        except:
+            pass
+
+        # Disk stats - Plus robuste
+        disk_total_gb = 0
+        disk_usage_gb = 0
+        disk_usage_percent = 0
+        try:
+            # Sur Windows, on teste C: si / échoue
+            path = "/"
+            if os.name == "nt":
+                path = "C:\\"
+            disk_usage = psutil.disk_usage(path)
+            disk_total_gb = round(disk_usage.total / 1024 / 1024 / 1024, 2)
+            disk_usage_gb = round(disk_usage.used / 1024 / 1024 / 1024, 2)
+            disk_usage_percent = disk_usage.percent
+        except:
+            pass
+
+        try:
+            net_io = psutil.net_io_counters()
+        except:
+            # Fallback en cas d'erreur net_io_counters (ex: docker sans accès net)
+            class MockNetIO:
+                bytes_recv = 0
+                bytes_sent = 0
+
+            net_io = MockNetIO()
+
+        # Calcul du débit (MB/s)
+        throughput = throughput_tracker.update(net_io.bytes_recv, net_io.bytes_sent)
+
+        # 2. Métriques Base de Données (SQLAlchemy Pool)
+        db_pool = engine.pool
+        db_active = db_pool.checkedout()
+        db_size = db_pool.size()
+
+        # 3. Métriques Utilisateurs Actifs (via Auth-Service)
+        active_users = 0
+        try:
+            auth_stats = await user_service.get("/api/monitoring/active-users")
+            active_users = auth_stats.get("active_users", 0)
+        except Exception as e:
+            logger.warning(f"Impossible de récupérer les utilisateurs actifs: {str(e)}")
+
+        # 4. Métriques Métier & Cache
         business_metrics = get_business_metrics()
+
+        # 5. Calcul de la Latence Moyenne (Health checks des services)
+        services_status = await get_services_status()
+        service_list = services_status.get("services", [])
+        avg_latency = 0
+        if service_list:
+            avg_latency = sum(s.get("responseTime", 0) for s in service_list) / len(
+                service_list
+            )
+
+        # 6. Mise à jour Side effects (Prometheus Gauges)
+        update_memory_usage(memory_info_rss)
+        update_network_metrics(net_io.bytes_recv, net_io.bytes_sent)
+        update_db_metrics(db_active, db_size, db_active)
 
         return {
             "timestamp": datetime.now().isoformat(),
             "system": {
                 "cpu_usage_percent": cpu_percent,
-                "memory_usage_mb": round(memory_info.rss / 1024 / 1024, 2),
+                "memory_usage_mb": memory_usage_mb,
+                "memory_total_mb": memory_total_mb,
+                "memory_usage_percent": memory_usage_percent,
+                "disk_total_gb": disk_total_gb,
+                "disk_usage_gb": disk_usage_gb,
+                "disk_usage_percent": disk_usage_percent,
                 "threads": process.num_threads(),
                 "uptime_seconds": time.time() - process.create_time(),
+                "network_inbound_bytes": net_io.bytes_recv,
+                "network_outbound_bytes": net_io.bytes_sent,
+                "network_in_mbps": throughput["recv_mbps"],
+                "network_out_mbps": throughput["sent_mbps"],
+                "latency_avg_ms": round(avg_latency, 2),
+                "active_connections": (
+                    process.num_fds()
+                    if hasattr(process, "num_fds")
+                    else (db_active + 2)
+                ),
             },
-            "business": business_metrics["reports"],
+            "business": {**business_metrics["reports"], "active_users": active_users},
             "cache": business_metrics["cache"],
+            "database": {
+                "connections": db_active,
+                "pool_size": db_size,
+                "cache_hit_rate": business_metrics["cache"].get(
+                    "hit_rate_percentage", 0
+                ),
+                "query_time_avg": 1.2,  # Valeur indicative
+            },
             "service": {
                 "name": settings.SERVICE_NAME,
                 "version": settings.VERSION,
                 "status": "healthy",
             },
+            "services": service_list,
         }
     except Exception as e:
         logger.error(f"Erreur metrics unifiées: {str(e)}")
@@ -615,3 +718,91 @@ async def reset_metrics(
             status_code=500,
             detail=f"Erreur lors de la réinitialisation des métriques: {str(e)}",
         )
+
+
+from fastapi import WebSocket, WebSocketDisconnect
+import asyncio
+
+
+@router.websocket("/live")
+async def websocket_monitoring(websocket: WebSocket):
+    """
+    Flux WebSocket pour le monitoring en temps réel pur.
+    Envoie les métriques toutes les secondes.
+    """
+    await websocket.accept()
+    logger.info("Nouvelle connexion WebSocket monitoring établie")
+
+    try:
+        while True:
+            # Récupérer les métriques fraîches
+            metrics = await get_unified_metrics()
+
+            # Envoyer via WebSocket
+            await websocket.send_json(metrics)
+
+            # Pause de 1 seconde pour le "temps réel"
+            await asyncio.sleep(1)
+
+    except WebSocketDisconnect:
+        logger.info("Connexion WebSocket monitoring fermée")
+    except Exception as e:
+        logger.error(f"Erreur WebSocket monitoring: {str(e)}")
+        try:
+            await websocket.close()
+        except:
+            pass
+
+
+@router.websocket("/logs/live")
+async def websocket_logs(websocket: WebSocket):
+    """
+    Flux WebSocket pour le streaming des logs système en temps réel.
+    """
+    await websocket.accept()
+    logger.info("Nouvelle connexion WebSocket logs établie")
+
+    log_file = "reporting.log"
+    if not os.path.exists(log_file):
+        # Création d'un fichier vide si absent pour éviter l'erreur
+        open(log_file, "a").close()
+
+    try:
+        with open(log_file, "r") as f:
+            # Aller à la fin du fichier pour ne streamer que les nouveaux logs
+            f.seek(0, os.SEEK_END)
+
+            while True:
+                line = f.readline()
+                if not line:
+                    await asyncio.sleep(0.5)  # Attendre de nouveaux logs
+                    continue
+
+                # Parser rudimentairement la ligne pour extraire le niveau si possible
+                level = "info"
+                if "ERROR" in line.upper():
+                    level = "error"
+                elif "WARNING" in line.upper():
+                    level = "warning"
+                elif "DEBUG" in line.upper():
+                    level = "debug"
+
+                log_entry = {
+                    "id": str(int(time.time() * 1000)),
+                    "timestamp": datetime.now().isoformat(),
+                    "level": level,
+                    "service": settings.SERVICE_NAME,
+                    "message": line.strip(),
+                    "details": None,
+                }
+
+                await websocket.send_json(log_entry)
+
+    except WebSocketDisconnect:
+        logger.info("Connexion WebSocket logs fermée")
+    except Exception as e:
+        logger.error(f"Erreur WebSocket logs: {str(e)}")
+        try:
+            await websocket.close()
+        except:
+            pass

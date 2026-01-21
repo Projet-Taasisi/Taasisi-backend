@@ -135,6 +135,52 @@ memory_usage_bytes = Gauge(
 )
 
 # =============================================================================
+# MÉTRIQUES RÉSEAU
+# =============================================================================
+
+# Jauge du trafic réseau entrant
+network_receive_bytes_total = Gauge(
+    "reporting_network_receive_bytes_total", "Total des octets reçus sur le réseau"
+)
+
+# Jauge du trafic réseau sortant
+network_transmit_bytes_total = Gauge(
+    "reporting_network_transmit_bytes_total", "Total des octets envoyés sur le réseau"
+)
+
+# Jauge de la latence réseau (estimée)
+network_latency_ms = Gauge(
+    "reporting_network_latency_ms", "Latence réseau moyenne en millisecondes"
+)
+
+# Jauges de débit (MB/s)
+network_receive_mbps = Gauge(
+    "reporting_network_receive_mbps", "Débit réseau entrant en MB/s"
+)
+
+network_transmit_mbps = Gauge(
+    "reporting_network_transmit_mbps", "Débit réseau sortant en MB/s"
+)
+
+# =============================================================================
+# MÉTRIQUES BASE DE DONNÉES
+# =============================================================================
+
+# Jauge des connexions à la base de données
+db_connections_active = Gauge(
+    "reporting_db_connections_active",
+    "Nombre de connexions actives à la base de données",
+)
+
+db_pool_size = Gauge(
+    "reporting_db_pool_size", "Taille du pool de connexions à la base de données"
+)
+
+db_checkedout_connections = Gauge(
+    "reporting_db_checkedout_connections", "Nombre de connexions DB utilisées"
+)
+
+# =============================================================================
 # DÉCORATEURS DE MONITORING
 # =============================================================================
 
@@ -268,6 +314,49 @@ def monitor_cache_operation(operation: str):
 
 
 # =============================================================================
+# GESTION DES DÉBITS (MB/s)
+# =============================================================================
+
+
+class ThroughputTracker:
+    def __init__(self):
+        self.last_recv = 0
+        self.last_sent = 0
+        self.last_time = time.time()
+
+    def update(self, current_recv: int, current_sent: int) -> Dict[str, float]:
+        now = time.time()
+        elapsed = now - self.last_time
+
+        if elapsed < 0.1:  # Trop court pour un calcul précis
+            return {"recv_mbps": 0.0, "sent_mbps": 0.0}
+
+        recv_delta = current_recv - self.last_recv
+        sent_delta = current_sent - self.last_sent
+
+        # Conversion Bytes -> Megabytes
+        recv_mb = recv_delta / (1024 * 1024)
+        sent_mb = sent_delta / (1024 * 1024)
+
+        # Débit en MB/s
+        recv_mbps = recv_mb / elapsed
+        sent_mbps = sent_mb / elapsed
+
+        self.last_recv = current_recv
+        self.last_sent = current_sent
+        self.last_time = now
+
+        # Mise à jour des jauges
+        network_receive_mbps.set(recv_mbps)
+        network_transmit_mbps.set(sent_mbps)
+
+        return {"recv_mbps": round(recv_mbps, 4), "sent_mbps": round(sent_mbps, 4)}
+
+
+# Instance globale pour le suivi
+throughput_tracker = ThroughputTracker()
+
+# =============================================================================
 # FONCTIONS UTILITAIRES
 # =============================================================================
 
@@ -307,6 +396,19 @@ def update_memory_usage(bytes_used: int):
 def update_cache_size(size_bytes: int):
     """Met à jour la taille du cache"""
     cache_size_bytes.set(size_bytes)
+
+
+def update_network_metrics(receiving: int, transmitting: int):
+    """Met à jour les métriques réseau"""
+    network_receive_bytes_total.set(receiving)
+    network_transmit_bytes_total.set(transmitting)
+
+
+def update_db_metrics(active: int, pool: int, checkedout: int):
+    """Met à jour les métriques de base de données"""
+    db_connections_active.set(active)
+    db_pool_size.set(pool)
+    db_checkedout_connections.set(checkedout)
 
 
 def get_prometheus_metrics() -> str:
@@ -371,6 +473,18 @@ def get_business_metrics() -> Dict[str, Any]:
         "system": {
             "active_connections": get_metric_value(active_connections),
             "memory_usage_bytes": get_metric_value(memory_usage_bytes),
+            "network": {
+                "incoming": get_metric_value(network_receive_bytes_total),
+                "outgoing": get_metric_value(network_transmit_bytes_total),
+                "incoming_mbps": get_metric_value(network_receive_mbps),
+                "outgoing_mbps": get_metric_value(network_transmit_mbps),
+                "latency": get_metric_value(network_latency_ms),
+            },
+        },
+        "database": {
+            "active_connections": get_metric_value(db_connections_active),
+            "pool_size": get_metric_value(db_pool_size),
+            "checkedout": get_metric_value(db_checkedout_connections),
         },
         "service_info": {
             "name": settings.SERVICE_NAME,

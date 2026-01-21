@@ -11,7 +11,7 @@ from fastapi import (
     status,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_
 from typing import List, Optional
 from datetime import datetime
 
@@ -27,6 +27,7 @@ from ..schemas.ecole import (
     Ecole as EcoleSchema,
     EcoleCreate,
     EcoleUpdate,
+    EcolePaginated,
     EleveClasseTransfertBulk,
     EleveClasseTransfertResponse,
 )
@@ -45,31 +46,60 @@ router = APIRouter()
 
 
 # Endpoints pour les écoles
-@router.get("/", response_model=List[EcoleSchema])
+@router.get("/", response_model=EcolePaginated)
 @cache(namespace="ecoles_list", expire=3600)
 async def get_ecoles(
     skip: int = 0,
     limit: int = 100,
     search: Optional[str] = None,
     ville: Optional[str] = None,
-    active_only: bool = True,
+    active_only: Optional[bool] = None,
     db: AsyncSession = Depends(get_async_db),
     payload: dict = Depends(GLOBAL_SUPER_ADMIN_ACCESS),
 ):
     """
-    Récupère la liste de toutes les écoles. Accès réservé aux super administrateurs.
+    Récupère la liste de toutes les écoles avec pagination. Accès réservé aux super administrateurs.
     """
-    stmt = select(Ecole).filter(not Ecole.est_supprime)
-    if search:
-        stmt = stmt.filter(Ecole.nom.ilike(f"%{search}%"))
-    if ville:
-        stmt = stmt.filter(Ecole.ville == ville)
-    if active_only:
-        stmt = stmt.filter(Ecole.est_active)
+    try:
+        # Construction de la requête de base
+        stmt = select(Ecole).filter(Ecole.est_supprime == False)
+        
+        # Filtre de recherche (nom, code ou ville)
+        if search:
+            search_filter = or_(
+                Ecole.nom.ilike(f"%{search}%"),
+                Ecole.code.ilike(f"%{search}%"),
+                Ecole.ville.ilike(f"%{search}%")
+            )
+            stmt = stmt.filter(search_filter)
+            
+        # Filtre par ville spécifique (si fourni séparément)
+        if ville:
+            stmt = stmt.filter(Ecole.ville == ville)
+            
+        # Filtre de statut (Optionnel)
+        if active_only is not None:
+            stmt = stmt.filter(Ecole.est_active == active_only)
 
-    result = await db.execute(stmt.offset(skip).limit(limit))
-    ecoles = result.scalars().all()
-    return ecoles
+        # Compter le total sans pagination
+        count_stmt = select(func.count()).select_from(stmt.subquery())
+        total_result = await db.execute(count_stmt)
+        total = total_result.scalar_one()
+
+        # Récupérer les données avec pagination
+        result = await db.execute(stmt.offset(skip).limit(limit))
+        ecoles = result.scalars().all()
+        
+        return {
+            "items": ecoles,
+            "total": total,
+            "page": (skip // limit) + 1 if limit > 0 else 1,
+            "size": limit
+        }
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise e
 
 
 @router.post("/", response_model=EcoleSchema, status_code=status.HTTP_201_CREATED)
@@ -107,7 +137,7 @@ async def get_ecole(
     """
     Récupère les détails d'une école spécifique. Tout utilisateur de l'école peut accéder.
     """
-    stmt = select(Ecole).filter(Ecole.id == ecole_id, not Ecole.est_supprime)
+    stmt = select(Ecole).filter(Ecole.id == ecole_id, Ecole.est_supprime == False)
     result = await db.execute(stmt)
     ecole = result.scalars().first()
     if not ecole:
@@ -127,7 +157,7 @@ async def update_ecole(
     """
     Met à jour les détails d'une école. Accès réservé aux administrateurs de l'école.
     """
-    stmt = select(Ecole).filter(Ecole.id == ecole_id, not Ecole.est_supprime)
+    stmt = select(Ecole).filter(Ecole.id == ecole_id, Ecole.est_supprime == False)
     result = await db.execute(stmt)
     ecole = result.scalars().first()
 
@@ -191,7 +221,7 @@ async def get_annees_scolaires(
     Récupère la liste des années scolaires pour une école.
     """
     stmt = select(AnneeScolaire).filter(
-        AnneeScolaire.ecole_id == ecole_id, not AnneeScolaire.est_supprime
+        AnneeScolaire.ecole_id == ecole_id, AnneeScolaire.est_supprime == False
     )
     result = await db.execute(stmt)
     annees = result.scalars().all()
@@ -223,7 +253,7 @@ async def create_annee_scolaire(
     stmt = select(AnneeScolaire).filter(
         AnneeScolaire.ecole_id == ecole_id,
         AnneeScolaire.libelle == annee_scolaire.libelle,
-        not AnneeScolaire.est_supprime,
+        AnneeScolaire.est_supprime == False,
     )
     result = await db.execute(stmt)
     existing_annee = result.scalars().first()

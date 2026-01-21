@@ -25,10 +25,15 @@ engine = create_engine(
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 # --- Configuration Asynchrone ---
-ASYNC_DATABASE_URL = os.getenv(
-    "ASYNC_DATABASE_URL",
-    "postgresql+asyncpg://postgres:school_password@localhost:5432/school_db",
-)
+# --- Configuration Asynchrone ---
+ASYNC_DATABASE_URL = os.getenv("ASYNC_DATABASE_URL")
+if not ASYNC_DATABASE_URL:
+    # Si non défini, on tente de le dériver de DATABASE_URL
+    if SYNC_DATABASE_URL and SYNC_DATABASE_URL.startswith("postgresql://"):
+        ASYNC_DATABASE_URL = SYNC_DATABASE_URL.replace("postgresql://", "postgresql+asyncpg://")
+    else:
+        # Fallback par défaut
+        ASYNC_DATABASE_URL = "postgresql+asyncpg://postgres:school_password@localhost:5432/school_db"
 async_engine = create_async_engine(
     ASYNC_DATABASE_URL,
     echo=os.getenv("SQL_ECHO", "").lower() == "true",
