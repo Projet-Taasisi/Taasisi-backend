@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 # Configuration sécurisée
 JWT_SECRET = os.getenv("JWT_SECRET_KEY", "change_this_secret_key_in_production")
 JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
-TENANT_WHITELIST = os.getenv("TENANT_WHITELIST", "1,2,3").split(",")
+TENANT_WHITELIST = os.getenv("TENANT_WHITELIST", "public,1,2,3").split(",")
 
 security = HTTPBearer()
 

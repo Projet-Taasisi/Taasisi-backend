@@ -65,6 +65,15 @@ class Ecole(EcoleBase):
         orm_mode = True
 
 
+class EcolePaginated(BaseModel):
+    """Schéma pour la réponse école paginée"""
+
+    items: List[Ecole]
+    total: int
+    page: int
+    size: int
+
+
 class AnneeScolaireBase(BaseModel):
     """Schéma de base pour les années scolaires"""
 

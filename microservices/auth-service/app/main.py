@@ -79,9 +79,12 @@ app.add_middleware(RateLimitingMiddleware)
 setup_prometheus_metrics(app)
 
 # Inclusion des routeurs de l'API
-app.include_router(auth_router, prefix="/api/auth", tags=["Authentication"])
-app.include_router(users_router, prefix="/api/users", tags=["Users"])
-app.include_router(monitoring_router, prefix="/api", tags=["Monitoring"])
+# Note: Le Gateway retire le préfixe /api, donc le service doit servir à la racine
+# ou le Gateway doit inclure le préfixe dans sa configuration cible.
+# Configuration actuelle: Gateway envoie "connexion/..." -> Service reçoit "connexion/..."
+app.include_router(auth_router, prefix="", tags=["Authentication"])
+app.include_router(users_router, prefix="/users", tags=["Users"]) # On garde /users pour séparer si nécessaire, ou "", à vérifier.
+app.include_router(monitoring_router, prefix="", tags=["Monitoring"])
 
 
 @app.on_event("startup")

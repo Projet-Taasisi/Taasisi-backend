@@ -6,7 +6,7 @@ from app.db.database import get_db
 from app.models.grades import Note
 from app.models.eleve import Eleve
 from app.schemas.grades import NoteCreate
-from ..utils.auth import verify_token
+from ..core.security import verify_token
 
 
 async def get_current_user_with_school_check(
@@ -35,7 +35,7 @@ async def get_current_user_with_school_check(
     user_roles = payload.get("roles", [])
 
     # Le super_admin a un accès universel
-    if "super_admin" in user_roles:
+    if "super_admin" in user_roles or "super_administrateur" in user_roles:
         return payload
 
     # Vérifier si l'utilisateur appartient à l'école demandée
@@ -83,7 +83,7 @@ def require_role_in_school(required_roles: List[str]):
 
         # Le super_admin a déjà été validé par get_current_user_with_school_check
         # et a un accès universel, donc on le laisse passer.
-        if "super_admin" in user_roles:
+        if "super_admin" in user_roles or "super_administrateur" in user_roles:
             return payload
 
         # Vérifier si l'utilisateur a au moins un des rôles requis
@@ -103,7 +103,7 @@ def require_role_in_school(required_roles: List[str]):
 # --- Dépendances prêtes à l'emploi ---
 
 # --- Dépendances pour les rôles GLOBAUX (indépendants de l'école) ---
-GLOBAL_SUPER_ADMIN_ACCESS = require_global_role(["super_admin"])
+GLOBAL_SUPER_ADMIN_ACCESS = require_global_role(["super_admin", "super_administrateur"])
 
 # Accès nécessitant un rôle spécifique DANS L'ÉCOLE du path
 ADMIN_ECOLE_ACCESS = require_role_in_school(["admin"])
@@ -149,7 +149,7 @@ def require_permission_for_note(action: str):
         user_roles = set(payload.get("roles", []))
         user_link_id = payload.get("link_id")
 
-        if "super_admin" in user_roles:
+        if "super_admin" in user_roles or "super_administrateur" in user_roles:
             return payload
 
         if not user_ecole_id or user_ecole_id != eleve.ecole_id:
@@ -189,7 +189,7 @@ def require_permission_for_note(action: str):
         user_roles = set(payload.get("roles", []))
         user_link_id = payload.get("link_id")
 
-        if "super_admin" in user_roles:
+        if "super_admin" in user_roles or "super_administrateur" in user_roles:
             return {"payload": payload, "note": note}
 
         if not user_ecole_id or user_ecole_id != note.eleve.ecole_id:

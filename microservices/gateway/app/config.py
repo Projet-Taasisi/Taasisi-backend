@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     REDIS_CLIENT: Optional[Any] = None
 
     # JWT configuration
-    JWT_SECRET: str = os.getenv("JWT_SECRET", "your_jwt_secret_here")
+    JWT_SECRET: str = os.getenv("JWT_SECRET_KEY", "your_jwt_secret_here")
     JWT_ALGORITHM: str = "HS256"
 
     # Service Registry
