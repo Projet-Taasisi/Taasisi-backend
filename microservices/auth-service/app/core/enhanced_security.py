@@ -13,6 +13,7 @@ from fastapi import HTTPException, Request, Depends
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 import os
 from dotenv import load_dotenv
+from app.core.config import settings
 from app.core.cache import get_redis
 
 load_dotenv()
@@ -20,8 +21,8 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 
 # Configuration sécurisée
-JWT_SECRET = os.getenv("JWT_SECRET_KEY", "change_this_secret_key_in_production")
-JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
+JWT_SECRET = settings.JWT_SECRET_KEY
+JWT_ALGORITHM = settings.JWT_ALGORITHM
 TENANT_WHITELIST = set(os.getenv("TENANT_WHITELIST", "public,1,2,3").split(","))
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/3")
 
@@ -659,6 +660,12 @@ class EnhancedSecurityMiddleware:
                 scope["tenant_id"] = tenant_id
 
             except AuthSecurityError as e:
+                logger.error(
+                    f"DEBUG AUTH: Echec validation token pour {path}: {str(e)}"
+                )
+                # Log partially the token to help debug
+                if auth_header:
+                    logger.error(f"DEBUG AUTH: Header: {auth_header[:20]}...")
                 response = {
                     "type": "http.response.start",
                     "status": 401,

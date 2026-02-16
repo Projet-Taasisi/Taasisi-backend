@@ -49,6 +49,51 @@ services:
     networks:
       - ecole-network
 
+  # Celery Worker pour auth-service (tâches asynchrones)
+  auth-celery-worker:
+    build:
+      context: ../microservices/auth-service
+      dockerfile: ../../docker/services/auth-service.Dockerfile
+    depends_on:
+      - auth-db
+      - redis
+    environment:
+      - DATABASE_URL=postgresql://postgres:postgres@auth-db:5432/auth_db
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - JWT_SECRET_KEY=a-tres-longue-cle-secrete-aleatoire-pour-le-developpement
+    env_file:
+      - ../microservices/auth-service/.env
+    volumes:
+      - ../microservices/auth-service:/app
+    command: ["celery", "-A", "app.tasks.celery_tasks", "worker", "--loglevel=info"]
+    networks:
+      - ecole-network
+    restart: unless-stopped
+
+  # Celery Beat pour auth-service (tâches planifiées)
+  auth-celery-beat:
+    build:
+      context: ../microservices/auth-service
+      dockerfile: ../../docker/services/auth-service.Dockerfile
+    depends_on:
+      - auth-db
+      - redis
+      - auth-celery-worker
+    environment:
+      - DATABASE_URL=postgresql://postgres:postgres@auth-db:5432/auth_db
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - JWT_SECRET_KEY=a-tres-longue-cle-secrete-aleatoire-pour-le-developpement
+    env_file:
+      - ../microservices/auth-service/.env
+    volumes:
+      - ../microservices/auth-service:/app
+    command: ["celery", "-A", "app.tasks.celery_tasks", "beat", "--loglevel=info"]
+    networks:
+      - ecole-network
+    restart: unless-stopped
+
   # School Service
   school-service:
     build:

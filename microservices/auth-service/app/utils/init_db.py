@@ -70,126 +70,11 @@ async def init_roles(db: AsyncSession) -> None:
             new_role = Role(nom=role_enum, description=description)
             db.add(new_role)
 
-    db.add_all([]) # dummy add to ensure objects are tracked if needed, though add() was used
+    db.add_all(
+        []
+    )  # dummy add to ensure objects are tracked if needed, though add() was used
     await db.flush()
     logger.info("Rôles par défaut initialisés.")
-
-
-@measure_execution_time(operation_name="create_default_super_admin", log_level="INFO")
-async def create_default_super_admin(
-    db: AsyncSession,
-    username: str = "admin",
-    password: str = "Admin@123",
-    email: str = "admin@ecole.cd",
-) -> Utilisateur:
-    """
-    Crée un super administrateur par défaut si aucun n'existe.
-
-    Args:
-        db (AsyncSession): Session asynchrone de base de données
-        username (str): Nom d'utilisateur pour le super admin
-        password (str): Mot de passe du super admin
-        email (str): Email du super admin
-
-    Returns:
-        User: L'utilisateur super admin créé ou existant
-    """
-    logger.info("Vérification du super administrateur par défaut...")
-
-    # Vérifier si un super admin existe déjà
-    role_result = await db.execute(
-        select(Role).where(Role.nom == RoleEnum.SUPER_ADMINISTRATEUR)
-    )
-    super_admin_role = role_result.scalars().first()
-
-    if not super_admin_role:
-        logger.error("Rôle Super Admin non trouvé même après initialisation.")
-        raise ValueError("Rôle Super Admin non trouvé")
-        role_result = await db.execute(
-            select(Role).where(Role.nom == RoleEnum.SUPER_ADMINISTRATEUR)
-        )
-        super_admin_role = role_result.scalars().first()
-
-    # Vérifier si un utilisateur avec ce rôle existe déjà
-    from sqlalchemy.orm import selectinload
-
-    # Requête pour trouver les utilisateurs avec le rôle super admin
-    user_result = await db.execute(
-        select(Utilisateur)
-        .options(selectinload(Utilisateur.roles))
-        .join(Utilisateur.roles)
-        .where(Role.nom == RoleEnum.SUPER_ADMINISTRATEUR)
-    )
-    existing_super_admin = user_result.scalars().first()
-
-    if existing_super_admin:
-        logger.info(
-            f"Super administrateur trouvé par rôle: {existing_super_admin.nom_utilisateur}"
-        )
-    else:
-        # Si aucun utilisateur n'a le rôle super-admin, vérifier si l'utilisateur "admin" existe déjà par son nom ou email
-        # pour éviter des erreurs de contrainte unique lors de la création
-        user_by_name_result = await db.execute(
-            select(Utilisateur)
-            .options(selectinload(Utilisateur.roles))
-            .where((Utilisateur.nom_utilisateur == username) | (Utilisateur.email == email))
-        )
-        existing_user = user_by_name_result.scalars().first()
-
-        if existing_user:
-            logger.info(f"Utilisateur trouvé par nom/email: {existing_user.nom_utilisateur}. Assignation du rôle super-admin.")
-            existing_super_admin = existing_user
-            # Vérifier si le rôle est déjà assigné (ne devrait pas arriver si le premier check a échoué, mais par sécurité)
-            if super_admin_role not in existing_super_admin.roles:
-                existing_super_admin.roles.append(super_admin_role)
-        
-    if existing_super_admin:
-        # S'assurer que le compte est actif
-        modified = False
-        if (
-            not existing_super_admin.est_actif
-            or existing_super_admin.statut != StatutUtilisateurEnum.ACTIF
-        ):
-            existing_super_admin.est_actif = True
-            existing_super_admin.statut = StatutUtilisateurEnum.ACTIF
-            modified = True
-            logger.info("Compte super-admin réactivé.")
-
-        # Optionnel: Réinitialisation forcée si variable d'env présente
-        if os.getenv("RESET_ADMIN_PASSWORD", "false").lower() == "true":
-            from ..api.auth import get_password_hash
-
-            existing_super_admin.mot_de_passe_hash = get_password_hash(password)
-            modified = True
-            logger.warning("MOT DE PASSE ADMIN RÉINITIALISÉ VIA RESET_ADMIN_PASSWORD.")
-
-        if modified:
-            db.add(existing_super_admin)
-
-        return existing_super_admin
-
-    # Créer le super administrateur
-    logger.info("Création du super administrateur par défaut...")
-
-    from ..api.auth import get_password_hash
-
-    hashed_password = get_password_hash(password)
-
-    new_super_admin = Utilisateur(
-        nom_utilisateur=username,
-        email=email,
-        mot_de_passe_hash=hashed_password,
-        nom_complet="Administrateur Système",
-        statut=StatutUtilisateurEnum.ACTIF,
-        est_actif=True,
-        roles=[super_admin_role],  # Accès direct lors de l'initialisation
-    )
-
-    db.add(new_super_admin)
-    await db.flush()  # Pour obtenir l'ID généré
-
-    logger.info(f"Super administrateur créé dans la session: {username}")
-    return new_super_admin
 
 
 @measure_execution_time(operation_name="init_default_data", log_level="INFO")
@@ -229,9 +114,8 @@ async def init_default_data(db: AsyncSession) -> None:
                 return
 
         if tables_exist:
-            # Initialiser les rôles et le super admin
+            # Initialiser les rôles par défaut
             await init_roles(db)
-            await create_default_super_admin(db)
 
             # Commit unique pour toute l'initialisation
             await db.commit()

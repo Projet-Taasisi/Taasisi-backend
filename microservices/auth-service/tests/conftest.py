@@ -11,19 +11,25 @@ from sqlalchemy.orm import sessionmaker
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.db.base import Base
+from app.models.user import Base
 from app.db.session import get_db
 from app.core.config import settings
 
 
-# Base de données de test en mémoire
-SQLALCHEMY_DATABASE_URL = "sqlite:///./test.db"
+from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
+from sqlalchemy.pool import StaticPool
 
-engine = create_engine(
-    SQLALCHEMY_DATABASE_URL, 
-    connect_args={"check_same_thread": False}
+# Base de données de test en mémoire (Asynchrone)
+SQLALCHEMY_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
+
+engine = create_async_engine(
+    SQLALCHEMY_DATABASE_URL,
+    connect_args={"check_same_thread": False},
+    poolclass=StaticPool,
 )
-TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+TestingSessionLocal = async_sessionmaker(
+    autocommit=False, autoflush=False, bind=engine, expire_on_commit=False
+)
 
 
 @pytest.fixture(scope="session")
@@ -35,29 +41,42 @@ def event_loop():
 
 
 @pytest.fixture(scope="function")
-def db_session():
-    """Créer une session de base de données de test."""
-    Base.metadata.create_all(bind=engine)
-    session = TestingSessionLocal()
-    try:
+async def db_session():
+    """Créer une session de base de données de test asynchrone."""
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    async with TestingSessionLocal() as session:
         yield session
-    finally:
-        session.close()
-        Base.metadata.drop_all(bind=engine)
+
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
 
 
 @pytest.fixture(scope="function")
-def client(db_session):
-    """Créer un client de test FastAPI."""
-    def override_get_db():
-        try:
-            yield db_session
-        finally:
-            db_session.close()
+def client(db_session, mock_redis, mock_rabbitmq):
+    """Créer un client de test FastAPI avec authentification bypassée."""
+    from app.api.users import get_current_user
+    from app.api.superadmin import verify_superadmin_level
+    from app.core.security import oauth2_scheme
+    from app.models.ecole import SuperAdminLevelEnum
+    from unittest.mock import MagicMock
 
+    async def override_get_db():
+        yield db_session
+
+    mock_user = MagicMock(id=1, email="admin@taasisi.com", nom_utilisateur="admin")
+    mock_sa = MagicMock(id=1, niveau=SuperAdminLevelEnum.MASTER)
+
+    # Nuclear Overrides
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_user] = lambda: mock_user
+    app.dependency_overrides[verify_superadmin_level] = lambda: mock_sa
+    app.dependency_overrides[oauth2_scheme] = lambda: "mock_token"
+
     with TestClient(app) as test_client:
         yield test_client
+
     app.dependency_overrides.clear()
 
 
@@ -89,7 +108,7 @@ def sample_user_data():
         "role": "parent",
         "first_name": "Test",
         "last_name": "User",
-        "phone": "+1234567890"
+        "phone": "+1234567890",
     }
 
 
@@ -102,7 +121,7 @@ def sample_teacher_data():
         "role": "teacher",
         "first_name": "Teacher",
         "last_name": "Example",
-        "phone": "+1234567891"
+        "phone": "+1234567891",
     }
 
 
@@ -115,27 +134,53 @@ def sample_admin_data():
         "role": "admin",
         "first_name": "Admin",
         "last_name": "User",
-        "phone": "+1234567892"
+        "phone": "+1234567892",
     }
 
 
 @pytest.fixture
 def auth_headers():
     """Headers d'authentification pour les tests."""
-    from app.core.security import create_access_token
-    
-    token_data = {"sub": "1", "email": "test@example.com", "role": "parent"}
-    token = create_access_token(data=token_data)
+    from app.core.security import creer_jeton
+    from datetime import datetime, timezone, timedelta
+
+    now = datetime.now(timezone.utc)
+    token_data = {
+        "sub": "1",
+        "user_id": 1,
+        "username": "testuser",
+        "email": "test@example.com",
+        "role": "parent",
+        "roles": ["parent"],
+        "type": "access",
+        "iat": int(now.timestamp()),
+        "nbf": int(now.timestamp()),
+        "exp": int((now + timedelta(hours=1)).timestamp()),
+    }
+    token = creer_jeton(payload=token_data)
     return {"Authorization": f"Bearer {token}"}
 
 
 @pytest.fixture
 def admin_headers():
     """Headers d'authentification admin pour les tests."""
-    from app.core.security import create_access_token
-    
-    token_data = {"sub": "1", "email": "admin@example.com", "role": "admin"}
-    token = create_access_token(data=token_data)
+    from app.core.security import creer_jeton
+    from datetime import datetime, timezone, timedelta
+
+    now = datetime.now(timezone.utc)
+    token_data = {
+        "sub": "1",
+        "user_id": 1,
+        "username": "admin",
+        "email": "admin@example.com",
+        "role": "admin",
+        "roles": ["admin", "SUPERADMIN"],
+        "type": "access",
+        "iat": int(now.timestamp()),
+        "nbf": int(now.timestamp()),
+        "exp": int((now + timedelta(hours=1)).timestamp()),
+    }
+    token = creer_jeton(payload=token_data)
     return {"Authorization": f"Bearer {token}"}
 
 
@@ -145,11 +190,17 @@ def mock_external_services():
     with pytest.MonkeyPatch().context() as m:
         # Mock Firebase
         m.setattr("app.core.firebase.firebase_admin", Mock())
-        
+
         # Mock email service
-        m.setattr("app.services.email.send_email", AsyncMock(return_value=True))
-        
-        # Mock SMS service
-        m.setattr("app.services.sms.send_sms", AsyncMock(return_value=True))
-        
+        m.setattr(
+            "app.services.email_providers.SendGridEmailProvider.send_email",
+            AsyncMock(return_value=Mock(success=True, status=Mock(value="sent"))),
+        )
+
+        # Mock WhatsApp service
+        m.setattr(
+            "app.services.whatsapp_provider.WhatsAppBusinessProvider.send_password_reset_message",
+            AsyncMock(return_value=Mock(success=True)),
+        )
+
         yield

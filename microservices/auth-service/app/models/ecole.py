@@ -87,6 +87,7 @@ class StatutAbonnementEnum(enum.Enum):
 
     ESSAI = "essai"  # Période d'essai gratuite
     ACTIF = "actif"  # Payé et actif
+    LIMITE = "limite"  # Fonctionnalités limitées (impayé)
     EXPIRE = "expire"  # Non renouvelé
     ANNULE = "annule"  # Annulé par le client
 
@@ -106,7 +107,22 @@ class ActionAuditEnum(enum.Enum):
     BROADCAST_ENVOYE = "BROADCAST_ENVOYE"
     LOGIN_SUPERADMIN = "LOGIN_SUPERADMIN"
     TEAM_MEMBER_CREATED = "TEAM_MEMBER_CREATED"
+    TEAM_MEMBER_DELETED = "TEAM_MEMBER_DELETED"
     TENTATIVE_NON_AUTORISEE = "TENTATIVE_NON_AUTORISEE"
+    # Nouvelles actions gouvernance
+    ECOLE_ARCHIVEE = "ECOLE_ARCHIVEE"
+    PASSWORD_RESET_ADMIN = "PASSWORD_RESET_ADMIN"
+    FACTURE_ENVOYEE = "FACTURE_ENVOYEE"
+    MAINTENANCE_ACTIVEE = "MAINTENANCE_ACTIVEE"
+    MAINTENANCE_DESACTIVEE = "MAINTENANCE_DESACTIVEE"
+    RAPPEL_IMPAYE = "RAPPEL_IMPAYE"
+    LIMITATION_APPLIQUEE = "LIMITATION_APPLIQUEE"
+    # Nouvelles actions Sprint 10
+    EXPORT_DONNEES = "EXPORT_DONNEES"
+    BROADCAST_CREE = "BROADCAST_CREE"
+    BROADCAST_SUPPRIME = "BROADCAST_SUPPRIME"
+    CONFIG_MODIFIEE = "CONFIG_MODIFIEE"
+    ECOLE_STATS_CONSULTEES = "ECOLE_STATS_CONSULTEES"
 
 
 class CriticiteAuditEnum(enum.Enum):
@@ -582,3 +598,58 @@ class Broadcast(Base):
 
     def __repr__(self):
         return f"<Broadcast(id={self.id}, titre='{self.titre[:30]}...')>"
+
+
+# =============================================================================
+# MODÈLE - Paramètres Système (Mode Maintenance)
+# =============================================================================
+
+
+class SystemSettings(Base):
+    """
+    Modèle pour les paramètres système globaux.
+
+    Utilisé notamment pour :
+    - Mode maintenance global
+    - Configuration des rappels automatiques
+    - Limites et seuils du système
+    """
+
+    __tablename__ = "system_settings"
+
+    id = Column(Integer, primary_key=True, index=True)
+    cle = Column(
+        String(50),
+        unique=True,
+        nullable=False,
+        index=True,
+        comment="Clé unique du paramètre (ex: maintenance_active)",
+    )
+    valeur = Column(
+        String(500),
+        nullable=False,
+        comment="Valeur du paramètre (JSON stringifié si complexe)",
+    )
+    description = Column(
+        Text,
+        nullable=True,
+        comment="Description du paramètre pour documentation",
+    )
+
+    # Traçabilité
+    modifie_par_id = Column(
+        Integer,
+        ForeignKey("utilisateurs.id"),
+        nullable=True,
+    )
+    modifie_le = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+    # Relations
+    modifie_par = relationship("Utilisateur", backref="parametres_modifies")
+
+    def __repr__(self):
+        return f"<SystemSettings(cle='{self.cle}', valeur='{self.valeur[:50]}')>"

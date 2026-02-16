@@ -669,3 +669,452 @@ class TeamMemberCreateResponse(BaseModel):
     message: str = (
         "Membre créé avec succès. Mot de passe à transmettre de façon sécurisée."
     )
+
+
+# =============================================================================
+# SCHÉMAS - Suppression d'École (Soft-Delete)
+# =============================================================================
+
+
+class EcoleDeleteRequest(BaseModel):
+    """
+    Schéma pour la suppression (archivage) d'une école.
+
+    RÉSERVÉ AUX NIVEAUX MASTER ET CTO UNIQUEMENT.
+
+    La suppression est un soft-delete :
+    - L'école passe en statut SUPPRIME
+    - Les données sont conservées pour audit
+    - L'accès est bloqué pour tous les utilisateurs de l'école
+    """
+
+    raison: str = Field(
+        ...,
+        min_length=10,
+        max_length=500,
+        description="Raison détaillée de la suppression",
+    )
+    confirmation_nom: str = Field(
+        ...,
+        description="Nom exact de l'école pour confirmation (évite les erreurs)",
+    )
+
+
+class EcoleDeleteResponse(BaseModel):
+    """Schéma de réponse après archivage d'une école."""
+
+    success: bool
+    ecole_id: int
+    ecole_nom: str
+    statut: str = "supprime"
+    date_suppression: datetime
+    message: str
+
+
+# =============================================================================
+# SCHÉMAS - Réinitialisation Mot de Passe Admin
+# =============================================================================
+
+
+class CanalNotification(str, Enum):
+    """Canaux de notification disponibles."""
+
+    EMAIL = "email"
+    WHATSAPP = "whatsapp"
+
+
+class ResetPasswordRequest(BaseModel):
+    """
+    Schéma pour réinitialiser le mot de passe d'un admin d'école.
+
+    Le nouveau mot de passe sera envoyé via les canaux spécifiés.
+    Les canaux supportés sont : email, whatsapp (pas de SMS pour l'instant).
+    """
+
+    canaux: List[CanalNotification] = Field(
+        default=[CanalNotification.EMAIL],
+        description="Canaux d'envoi : email, whatsapp",
+    )
+
+
+class ResetPasswordResponse(BaseModel):
+    """Schéma de réponse après réinitialisation de mot de passe."""
+
+    success: bool
+    ecole_id: int
+    admin_email: str
+    nouveau_password: str = Field(
+        ..., description="Mot de passe temporaire (affiché une seule fois)"
+    )
+    canaux_envoyes: List[str]
+    canaux_echoues: List[str] = []
+    message: str
+
+
+# =============================================================================
+# SCHÉMAS - Mode Maintenance Global
+# =============================================================================
+
+
+class MaintenanceRequest(BaseModel):
+    """
+    Schéma pour activer/désactiver le mode maintenance.
+
+    RÉSERVÉ AUX NIVEAUX MASTER ET CTO UNIQUEMENT.
+
+    Quand le mode maintenance est actif :
+    - Toutes les requêtes non-SuperAdmin retournent une erreur 503
+    - Un message personnalisé est affiché aux utilisateurs
+    """
+
+    actif: bool = Field(..., description="True pour activer, False pour désactiver")
+    message: Optional[str] = Field(
+        default="Maintenance en cours. Veuillez réessayer dans quelques minutes.",
+        max_length=500,
+        description="Message affiché aux utilisateurs",
+    )
+    duree_estimee_minutes: Optional[int] = Field(
+        default=60,
+        ge=5,
+        le=1440,
+        description="Durée estimée en minutes (5 min - 24h)",
+    )
+
+
+class MaintenanceResponse(BaseModel):
+    """Schéma de réponse pour le statut de maintenance."""
+
+    actif: bool
+    message: Optional[str] = None
+    duree_estimee_minutes: Optional[int] = None
+    active_depuis: Optional[datetime] = None
+    active_par: Optional[str] = None
+
+
+# =============================================================================
+# SCHÉMAS - Modification d'Abonnement
+# =============================================================================
+
+
+class AbonnementUpdateRequest(BaseModel):
+    """
+    Schéma pour modifier un abonnement existant.
+
+    RÉSERVÉ AUX NIVEAUX MASTER ET CTO UNIQUEMENT.
+
+    Permet :
+    - Changer le pack (upgrade/downgrade)
+    - Prolonger la durée de l'abonnement
+    """
+
+    pack: Optional[PackAbonnement] = Field(
+        None, description="Nouveau pack (starter, pro, enterprise)"
+    )
+    extension_mois: Optional[int] = Field(
+        None,
+        ge=1,
+        le=24,
+        description="Nombre de mois à ajouter à l'abonnement (1-24)",
+    )
+    notes: Optional[str] = Field(
+        None,
+        max_length=500,
+        description="Notes internes sur cette modification",
+    )
+
+
+class AbonnementUpdateResponse(BaseModel):
+    """Schéma de réponse après modification d'abonnement."""
+
+    success: bool
+    abonnement_id: int
+    ecole_id: int
+    ecole_nom: str
+    ancien_pack: Optional[str] = None
+    nouveau_pack: str
+    ancienne_expiration: Optional[datetime] = None
+    nouvelle_expiration: datetime
+    message: str
+
+
+# =============================================================================
+# SCHÉMAS - Envoi de Facture
+# =============================================================================
+
+
+class FactureRequest(BaseModel):
+    """
+    Schéma pour envoyer une facture à une école.
+
+    RÉSERVÉ AUX NIVEAUX MASTER ET CTO UNIQUEMENT.
+
+    La facture est envoyée sous forme d'email texte simple.
+    """
+
+    periode: str = Field(
+        ...,
+        pattern=r"^\d{4}-\d{2}$",
+        description="Période de facturation au format YYYY-MM",
+    )
+    montant: float = Field(
+        ...,
+        gt=0,
+        description="Montant en USD",
+    )
+    devise: str = Field(default="USD", description="Devise (USD, CDF)")
+    notes: Optional[str] = Field(
+        None,
+        max_length=1000,
+        description="Notes ou détails supplémentaires",
+    )
+    canaux: List[CanalNotification] = Field(
+        default=[CanalNotification.EMAIL],
+        description="Canaux d'envoi : email, whatsapp",
+    )
+
+
+class FactureResponse(BaseModel):
+    """Schéma de réponse après envoi de facture."""
+
+    success: bool
+    ecole_id: int
+    ecole_nom: str
+    periode: str
+    montant: float
+    devise: str
+    canaux_envoyes: List[str]
+    canaux_echoues: List[str] = []
+    message: str
+
+
+# =============================================================================
+# SCHÉMAS - Gestion des Impayés
+# =============================================================================
+
+
+class EcoleImpaye(BaseModel):
+    """Représentation d'une école en impayé."""
+
+    id: int
+    nom: str
+    province: str
+    pack: str
+    admin_email: Optional[str] = None
+    admin_telephone: Optional[str] = None
+    date_expiration: datetime
+    jours_impayes: int
+    action_recommandee: str  # "rappel" | "limitation" | "suspension"
+
+
+class ImpayesCheckResponse(BaseModel):
+    """Schéma de réponse pour la vérification des impayés."""
+
+    total_impayes: int
+    ecoles_rappel: List[EcoleImpaye] = []  # J+1 à J+14
+    ecoles_limitation: List[EcoleImpaye] = []  # J+15 à J+30
+    ecoles_suspension: List[EcoleImpaye] = []  # J+31+
+    montant_total_du: float
+    devise: str = "USD"
+
+
+class ActionImpaye(str, Enum):
+    """Actions possibles sur les impayés."""
+
+    RAPPEL = "rappel"
+    LIMITATION = "limitation"
+    SUSPENSION = "suspension"
+
+
+class ImpayesProcessRequest(BaseModel):
+    """Schéma pour traiter les impayés."""
+
+    action: ActionImpaye = Field(..., description="Action à exécuter")
+    ecole_ids: Optional[List[int]] = Field(
+        None, description="IDs des écoles à traiter (None = toutes celles concernées)"
+    )
+
+
+class ImpayesProcessResponse(BaseModel):
+    """Schéma de réponse après traitement des impayés."""
+
+    success: bool
+    action: str
+    ecoles_traitees: int
+    ecoles_echouees: int
+    details: List[Dict[str, Any]] = []
+    message: str
+
+
+# =============================================================================
+# SCHÉMAS - Export CSV/Excel
+# =============================================================================
+
+
+class ExportFormat(str, Enum):
+    """Formats d'export disponibles."""
+
+    CSV = "csv"
+    EXCEL = "xlsx"
+
+
+class ExportDataType(str, Enum):
+    """Types de données exportables."""
+
+    ECOLES = "ecoles"
+    PAIEMENTS = "paiements"
+    ABONNEMENTS = "abonnements"
+    AUDIT_LOGS = "audit_logs"
+
+
+class ExportRequest(BaseModel):
+    """Schéma pour demander un export de données."""
+
+    data_type: ExportDataType = Field(..., description="Type de données à exporter")
+    format: ExportFormat = Field(
+        default=ExportFormat.CSV, description="Format du fichier"
+    )
+    filtres: Optional[Dict[str, Any]] = Field(
+        None, description="Filtres optionnels (province, pack, statut...)"
+    )
+    date_debut: Optional[date] = Field(None, description="Date de début (YYYY-MM-DD)")
+    date_fin: Optional[date] = Field(None, description="Date de fin (YYYY-MM-DD)")
+
+
+class ExportResponse(BaseModel):
+    """Schéma de réponse pour un export."""
+
+    success: bool
+    filename: str
+    data_type: str
+    format: str
+    total_lignes: int
+    taille_bytes: int
+    message: str
+
+
+# =============================================================================
+# SCHÉMAS - Broadcast (Notifications globales)
+# =============================================================================
+
+
+class BroadcastType(str, Enum):
+    """Types de broadcasts."""
+
+    INFORMATION = "information"
+    MAINTENANCE = "maintenance"
+    URGENT = "urgent"
+    PROMOTION = "promotion"
+
+
+class BroadcastCreate(BaseModel):
+    """Schéma pour créer un broadcast."""
+
+    titre: str = Field(
+        ..., min_length=5, max_length=200, description="Titre du broadcast"
+    )
+    contenu: str = Field(..., min_length=10, description="Contenu du message")
+    type: BroadcastType = Field(
+        default=BroadcastType.INFORMATION, description="Type de notification"
+    )
+    ecoles_cibles: Optional[List[int]] = Field(
+        None, description="IDs des écoles cibles (None = toutes)"
+    )
+
+
+class BroadcastResponse(BaseModel):
+    """Schéma de réponse pour un broadcast."""
+
+    id: int
+    titre: str
+    contenu: str
+    type: str
+    date_creation: datetime
+    date_envoi: Optional[datetime] = None
+    envoye: bool
+    nombre_destinataires: int
+    cree_par_id: int
+    cree_par_nom: Optional[str] = None
+
+
+class BroadcastListResponse(BaseModel):
+    """Schéma de réponse pour la liste des broadcasts."""
+
+    total: int
+    broadcasts: List[BroadcastResponse]
+
+
+class BroadcastSendResponse(BaseModel):
+    """Schéma de réponse après envoi d'un broadcast."""
+
+    success: bool
+    broadcast_id: int
+    ecoles_notifiees: int
+    ecoles_echouees: int
+    message: str
+
+
+# =============================================================================
+# SCHÉMAS - Configurations globales système
+# =============================================================================
+
+
+class SystemConfigUpdate(BaseModel):
+    """Schéma pour modifier une configuration système."""
+
+    valeur: str = Field(..., max_length=500, description="Nouvelle valeur")
+    description: Optional[str] = Field(
+        None, max_length=200, description="Description optionnelle"
+    )
+
+
+class SystemConfigResponse(BaseModel):
+    """Schéma de réponse pour une configuration système."""
+
+    cle: str
+    valeur: str
+    description: Optional[str] = None
+    modifie_le: Optional[datetime] = None
+    modifie_par: Optional[str] = None
+
+
+class SystemConfigListResponse(BaseModel):
+    """Schéma de réponse pour la liste des configurations."""
+
+    total: int
+    configs: List[SystemConfigResponse]
+
+
+# =============================================================================
+# SCHÉMAS - Statistiques d'utilisation par école
+# =============================================================================
+
+
+class EcoleStatsResponse(BaseModel):
+    """Schéma de réponse pour les statistiques d'une école."""
+
+    ecole_id: int
+    nom: str
+    province: str
+
+    # Métriques d'utilisation
+    nombre_utilisateurs: int = 0
+    nombre_eleves: int = 0
+    nombre_classes: int = 0
+    nombre_enseignants: int = 0
+
+    # Activité
+    derniere_connexion: Optional[datetime] = None
+    connexions_30_jours: int = 0
+    actions_30_jours: int = 0
+
+    # Abonnement
+    pack: str
+    statut_abonnement: str
+    date_debut_abonnement: Optional[datetime] = None
+    date_fin_abonnement: Optional[datetime] = None
+    jours_restants: int = 0
+
+    # Financier
+    paiements_total: float = 0.0
+    dernier_paiement: Optional[datetime] = None
+    devise: str = "USD"

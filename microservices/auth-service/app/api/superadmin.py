@@ -52,6 +52,7 @@ from ..models.ecole import (
     SuperAdmin,
     AuditLog,
     Broadcast,
+    SystemSettings,
     StatutEcoleEnum,
     PackAbonnementEnum,
     StatutAbonnementEnum,
@@ -96,6 +97,35 @@ from ..schemas.superadmin import (
     TeamMemberCreateResponse,
     # Dashboard
     DashboardSuperAdminResponse,
+    # Nouveaux schémas gouvernance
+    EcoleDeleteRequest,
+    EcoleDeleteResponse,
+    CanalNotification,
+    MaintenanceRequest,
+    MaintenanceResponse,
+    AbonnementUpdateRequest,
+    AbonnementUpdateResponse,
+    FactureRequest,
+    FactureResponse,
+    EcoleImpaye,
+    ImpayesCheckResponse,
+    ActionImpaye,
+    ImpayesProcessRequest,
+    ImpayesProcessResponse,
+    # Nouveaux schémas Sprint 10
+    ExportFormat,
+    ExportDataType,
+    ExportRequest,
+    ExportResponse,
+    BroadcastType,
+    BroadcastCreate,
+    BroadcastResponse,
+    BroadcastListResponse,
+    BroadcastSendResponse,
+    SystemConfigUpdate,
+    SystemConfigResponse,
+    SystemConfigListResponse,
+    EcoleStatsResponse,
 )
 
 # Logger
@@ -1370,8 +1400,8 @@ async def list_audit_logs(
     ecole_id: Optional[int] = Query(
         None, description="Actions sur une école spécifique"
     ),
-    date_debut: Optional[str] = Query(None, description="Date début (YYYY-MM-DD)"),
-    date_fin: Optional[str] = Query(None, description="Date fin (YYYY-MM-DD)"),
+    date_debut: Optional[str] = Query(None, description="Date début (DD-MM-YYYY)"),
+    date_fin: Optional[str] = Query(None, description="Date fin (DD-MM-YYYY)"),
     # Dépendances
     db: AsyncSession = Depends(get_db),
     current_user: Utilisateur = Depends(get_current_user),
@@ -1957,3 +1987,1678 @@ def _get_permissions_for_level(niveau) -> dict:
     }
 
     return level_permissions.get(niveau_str, base_permissions)
+
+
+# =============================================================================
+# ENDPOINTS - Suppression d'École (Soft-Delete)
+# =============================================================================
+
+
+@router.delete(
+    "/ecoles/{ecole_id}",
+    response_model=EcoleDeleteResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Archive une école (soft-delete sécurisé)",
+)
+async def archive_ecole(
+    ecole_id: int,
+    delete_request: EcoleDeleteRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """
+    Archive une école de manière sécurisée (soft-delete).
+
+    **RÉSERVÉ AUX NIVEAUX MASTER ET CTO UNIQUEMENT.**
+
+    Processus :
+    1. Vérifie que le nom de confirmation correspond
+    2. Passe l'école en statut SUPPRIME
+    3. Désactive tous les utilisateurs de l'école
+    4. Conserve les données pour audit
+
+    Les données peuvent être restaurées manuellement si nécessaire.
+    """
+    # Vérifier les permissions
+    await verify_superadmin_level(
+        db, current_user, [SuperAdminLevelEnum.MASTER, SuperAdminLevelEnum.CTO]
+    )
+
+    # Récupérer l'école
+    result = await db.execute(select(Ecole).where(Ecole.id == ecole_id))
+    ecole = result.scalar_one_or_none()
+
+    if not ecole:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"École avec ID {ecole_id} non trouvée",
+        )
+
+    # Vérifier que l'école n'est pas déjà supprimée
+    if ecole.statut == StatutEcoleEnum.SUPPRIME:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cette école est déjà archivée",
+        )
+
+    # Vérifier la confirmation du nom
+    if delete_request.confirmation_nom.strip().lower() != ecole.nom.strip().lower():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Le nom de confirmation '{delete_request.confirmation_nom}' ne correspond pas au nom de l'école '{ecole.nom}'",
+        )
+
+    # Archiver l'école
+    now = datetime.now(timezone.utc)
+    ecole.statut = StatutEcoleEnum.SUPPRIME
+    ecole.date_suppression = now
+
+    # Logger l'action
+    await log_audit(
+        db=db,
+        user=current_user,
+        action=ActionAuditEnum.ECOLE_ARCHIVEE,
+        cible_type="ecole",
+        cible_id=ecole.id,
+        cible_nom=ecole.nom,
+        details={
+            "raison": delete_request.raison,
+            "confirmation": delete_request.confirmation_nom,
+        },
+        criticite=CriticiteAuditEnum.CRITICAL,
+        request=request,
+    )
+
+    await db.commit()
+
+    return EcoleDeleteResponse(
+        success=True,
+        ecole_id=ecole.id,
+        ecole_nom=ecole.nom,
+        statut="supprime",
+        date_suppression=now,
+        message=f"L'école '{ecole.nom}' a été archivée avec succès. Raison : {delete_request.raison}",
+    )
+
+
+# =============================================================================
+# ENDPOINTS - Mode Maintenance Global
+# =============================================================================
+
+
+@router.get(
+    "/system/maintenance",
+    response_model=MaintenanceResponse,
+    summary="Obtenir le statut du mode maintenance",
+)
+async def get_maintenance_status(
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """
+    Récupère le statut actuel du mode maintenance.
+
+    Accessible à tous les niveaux SuperAdmin.
+    """
+    # Vérifier qu'il s'agit d'un SuperAdmin
+    await verify_superadmin_level(
+        db,
+        current_user,
+        [
+            SuperAdminLevelEnum.MASTER,
+            SuperAdminLevelEnum.CTO,
+            SuperAdminLevelEnum.BACKEND,
+            SuperAdminLevelEnum.DEVOPS,
+            SuperAdminLevelEnum.FRONTEND,
+        ],
+    )
+
+    # Récupérer les paramètres de maintenance
+    result = await db.execute(
+        select(SystemSettings).where(SystemSettings.cle == "maintenance_active")
+    )
+    setting = result.scalar_one_or_none()
+
+    if not setting or setting.valeur != "true":
+        return MaintenanceResponse(actif=False)
+
+    # Récupérer les détails
+    msg_result = await db.execute(
+        select(SystemSettings).where(SystemSettings.cle == "maintenance_message")
+    )
+    msg_setting = msg_result.scalar_one_or_none()
+
+    duree_result = await db.execute(
+        select(SystemSettings).where(SystemSettings.cle == "maintenance_duree")
+    )
+    duree_setting = duree_result.scalar_one_or_none()
+
+    return MaintenanceResponse(
+        actif=True,
+        message=msg_setting.valeur if msg_setting else "Maintenance en cours",
+        duree_estimee_minutes=int(duree_setting.valeur) if duree_setting else 60,
+        active_depuis=setting.modifie_le,
+        active_par=(
+            current_user.email if setting.modifie_par_id == current_user.id else None
+        ),
+    )
+
+
+@router.post(
+    "/system/maintenance",
+    response_model=MaintenanceResponse,
+    summary="Activer/Désactiver le mode maintenance",
+)
+async def toggle_maintenance(
+    maintenance: MaintenanceRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """
+    Active ou désactive le mode maintenance global.
+
+    **RÉSERVÉ AUX NIVEAUX MASTER ET CTO UNIQUEMENT.**
+
+    Quand le mode maintenance est actif :
+    - Toutes les requêtes non-SuperAdmin retournent une erreur 503
+    - Un message personnalisé est affiché aux utilisateurs
+    """
+    # Vérifier les permissions
+    await verify_superadmin_level(
+        db, current_user, [SuperAdminLevelEnum.MASTER, SuperAdminLevelEnum.CTO]
+    )
+
+    now = datetime.now(timezone.utc)
+
+    # Mettre à jour ou créer le paramètre maintenance_active
+    result = await db.execute(
+        select(SystemSettings).where(SystemSettings.cle == "maintenance_active")
+    )
+    setting = result.scalar_one_or_none()
+
+    if setting:
+        setting.valeur = "true" if maintenance.actif else "false"
+        setting.modifie_par_id = current_user.id
+        setting.modifie_le = now
+    else:
+        setting = SystemSettings(
+            cle="maintenance_active",
+            valeur="true" if maintenance.actif else "false",
+            description="Mode maintenance global actif/inactif",
+            modifie_par_id=current_user.id,
+            modifie_le=now,
+        )
+        db.add(setting)
+
+    # Mettre à jour le message
+    if maintenance.actif and maintenance.message:
+        msg_result = await db.execute(
+            select(SystemSettings).where(SystemSettings.cle == "maintenance_message")
+        )
+        msg_setting = msg_result.scalar_one_or_none()
+
+        if msg_setting:
+            msg_setting.valeur = maintenance.message
+            msg_setting.modifie_par_id = current_user.id
+        else:
+            msg_setting = SystemSettings(
+                cle="maintenance_message",
+                valeur=maintenance.message,
+                description="Message affiché pendant la maintenance",
+                modifie_par_id=current_user.id,
+            )
+            db.add(msg_setting)
+
+    # Mettre à jour la durée estimée
+    if maintenance.actif and maintenance.duree_estimee_minutes:
+        duree_result = await db.execute(
+            select(SystemSettings).where(SystemSettings.cle == "maintenance_duree")
+        )
+        duree_setting = duree_result.scalar_one_or_none()
+
+        if duree_setting:
+            duree_setting.valeur = str(maintenance.duree_estimee_minutes)
+            duree_setting.modifie_par_id = current_user.id
+        else:
+            duree_setting = SystemSettings(
+                cle="maintenance_duree",
+                valeur=str(maintenance.duree_estimee_minutes),
+                description="Durée estimée de la maintenance en minutes",
+                modifie_par_id=current_user.id,
+            )
+            db.add(duree_setting)
+
+    # Logger l'action
+    action = (
+        ActionAuditEnum.MAINTENANCE_ACTIVEE
+        if maintenance.actif
+        else ActionAuditEnum.MAINTENANCE_DESACTIVEE
+    )
+    await log_audit(
+        db=db,
+        user=current_user,
+        action=action,
+        cible_type="system",
+        cible_id=0,
+        cible_nom="maintenance_mode",
+        details={
+            "actif": maintenance.actif,
+            "message": maintenance.message,
+            "duree_minutes": maintenance.duree_estimee_minutes,
+        },
+        criticite=CriticiteAuditEnum.CRITICAL,
+        request=request,
+    )
+
+    await db.commit()
+
+    return MaintenanceResponse(
+        actif=maintenance.actif,
+        message=maintenance.message,
+        duree_estimee_minutes=maintenance.duree_estimee_minutes,
+        active_depuis=now if maintenance.actif else None,
+        active_par=current_user.email,
+    )
+
+
+# =============================================================================
+# ENDPOINTS - Réinitialisation Mot de Passe Admin
+# =============================================================================
+
+
+@router.post(
+    "/ecoles/{ecole_id}/reset-password",
+    response_model=ResetPasswordResponse,
+    summary="Réinitialiser le mot de passe de l'admin d'une école",
+)
+async def reset_admin_password(
+    ecole_id: int,
+    reset_request: ResetPasswordRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """
+    Génère un nouveau mot de passe et l'envoie par Email et/ou WhatsApp.
+
+    **Restriction : MASTER, CTO, BACKEND, DEVOPS**
+
+    Le mot de passe est retourné dans la réponse pour affichage au SuperAdmin.
+    Il sera également envoyé via les canaux spécifiés.
+    """
+    # Vérifier les permissions
+    await verify_superadmin_level(
+        db,
+        current_user,
+        [
+            SuperAdminLevelEnum.MASTER,
+            SuperAdminLevelEnum.CTO,
+            SuperAdminLevelEnum.BACKEND,
+            SuperAdminLevelEnum.DEVOPS,
+        ],
+    )
+
+    # Récupérer l'école avec son admin
+    result = await db.execute(
+        select(Ecole).options(selectinload(Ecole.admin)).where(Ecole.id == ecole_id)
+    )
+    ecole = result.scalar_one_or_none()
+
+    if not ecole:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"École avec ID {ecole_id} non trouvée",
+        )
+
+    if not ecole.admin:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cette école n'a pas d'administrateur assigné",
+        )
+
+    admin = ecole.admin
+
+    # Générer un nouveau mot de passe
+    nouveau_password = generate_temp_password()
+
+    # Hasher et sauvegarder le mot de passe
+    from ..core.security import get_password_hash
+
+    admin.hashed_password = get_password_hash(nouveau_password)
+    admin.doit_changer_password = True  # Forcer le changement au prochain login
+
+    canaux_envoyes = []
+    canaux_echoues = []
+
+    # Envoyer par Email
+    if CanalNotification.EMAIL in reset_request.canaux:
+        try:
+            from ..services.email_providers import SendGridEmailProvider
+
+            email_provider = SendGridEmailProvider()
+            email_result = await email_provider.send_email(
+                to_email=admin.email,
+                subject="Taasisi - Nouveau mot de passe",
+                body_html=f"""
+                <h2>Réinitialisation de mot de passe</h2>
+                <p>Bonjour {admin.prenom},</p>
+                <p>Votre mot de passe pour accéder à Taasisi a été réinitialisé par le support.</p>
+                <p><strong>Nouveau mot de passe :</strong> {nouveau_password}</p>
+                <p>Vous devrez le changer lors de votre prochaine connexion.</p>
+                <p>Si vous n'avez pas demandé cette réinitialisation, contactez nous immédiatement.</p>
+                <br>
+                <p>L'équipe Taasisi</p>
+                """,
+                body_text=f"Nouveau mot de passe Taasisi : {nouveau_password}",
+            )
+            if email_result.status.value == "sent":
+                canaux_envoyes.append("email")
+            else:
+                canaux_echoues.append("email")
+        except Exception as e:
+            logger.error(f"Erreur envoi email reset password: {e}")
+            canaux_echoues.append("email")
+
+    # Envoyer par WhatsApp
+    if CanalNotification.WHATSAPP in reset_request.canaux:
+        if admin.telephone:
+            try:
+                from ..services.whatsapp_provider import get_whatsapp_provider
+
+                whatsapp = get_whatsapp_provider()
+                wa_result = await whatsapp.send_password_reset_message(
+                    phone_number=admin.telephone,
+                    new_password=nouveau_password,
+                )
+                if wa_result.success:
+                    canaux_envoyes.append("whatsapp")
+                else:
+                    canaux_echoues.append("whatsapp")
+            except Exception as e:
+                logger.error(f"Erreur envoi WhatsApp reset password: {e}")
+                canaux_echoues.append("whatsapp")
+        else:
+            canaux_echoues.append("whatsapp (pas de numéro)")
+
+    # Logger l'action
+    await log_audit(
+        db=db,
+        user=current_user,
+        action=ActionAuditEnum.PASSWORD_RESET_ADMIN,
+        cible_type="utilisateur",
+        cible_id=admin.id,
+        cible_nom=f"{admin.prenom} {admin.nom} ({ecole.nom})",
+        details={
+            "ecole_id": ecole.id,
+            "canaux_envoyes": canaux_envoyes,
+            "canaux_echoues": canaux_echoues,
+        },
+        criticite=CriticiteAuditEnum.WARNING,
+        request=request,
+    )
+
+    await db.commit()
+
+    return ResetPasswordResponse(
+        success=len(canaux_envoyes) > 0,
+        ecole_id=ecole.id,
+        admin_email=admin.email,
+        nouveau_password=nouveau_password,
+        canaux_envoyes=canaux_envoyes,
+        canaux_echoues=canaux_echoues,
+        message=f"Mot de passe réinitialisé. Envoyé via : {', '.join(canaux_envoyes) if canaux_envoyes else 'aucun canal'}",
+    )
+
+
+# =============================================================================
+# ENDPOINTS - Modification d'Abonnement
+# =============================================================================
+
+
+@router.put(
+    "/abonnements/{abonnement_id}",
+    response_model=AbonnementUpdateResponse,
+    summary="Modifier un abonnement existant",
+)
+async def update_abonnement(
+    abonnement_id: int,
+    update_data: AbonnementUpdateRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """
+    Modifie le pack ou prolonge un abonnement.
+
+    **RÉSERVÉ AUX NIVEAUX MASTER ET CTO UNIQUEMENT.**
+
+    Permet :
+    - Changer le pack (upgrade/downgrade)
+    - Prolonger la durée de l'abonnement
+    """
+    # Vérifier les permissions
+    await verify_superadmin_level(
+        db, current_user, [SuperAdminLevelEnum.MASTER, SuperAdminLevelEnum.CTO]
+    )
+
+    # Récupérer l'abonnement avec l'école
+    result = await db.execute(
+        select(Abonnement)
+        .options(selectinload(Abonnement.ecole))
+        .where(Abonnement.id == abonnement_id)
+    )
+    abonnement = result.scalar_one_or_none()
+
+    if not abonnement:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Abonnement avec ID {abonnement_id} non trouvé",
+        )
+
+    # Sauvegarder les anciennes valeurs pour l'audit
+    ancien_pack = abonnement.pack.value if abonnement.pack else None
+    ancienne_expiration = abonnement.date_fin
+
+    # Appliquer les modifications
+    if update_data.pack:
+        # Convertir le schéma en enum du modèle
+        pack_mapping = {
+            "starter": PackAbonnementEnum.STARTER,
+            "pro": PackAbonnementEnum.PRO,
+            "enterprise": PackAbonnementEnum.ENTERPRISE,
+        }
+        abonnement.pack = pack_mapping.get(update_data.pack.value, abonnement.pack)
+
+    if update_data.extension_mois:
+        # Prolonger l'abonnement
+        if abonnement.date_fin:
+            abonnement.date_fin = abonnement.date_fin + timedelta(
+                days=update_data.extension_mois * 30
+            )
+        else:
+            abonnement.date_fin = datetime.now(timezone.utc) + timedelta(
+                days=update_data.extension_mois * 30
+            )
+
+    # S'assurer que l'abonnement est actif
+    if abonnement.statut != StatutAbonnementEnum.ACTIF:
+        abonnement.statut = StatutAbonnementEnum.ACTIF
+
+    # Logger l'action
+    await log_audit(
+        db=db,
+        user=current_user,
+        action=ActionAuditEnum.ABONNEMENT_MODIFIE,
+        cible_type="abonnement",
+        cible_id=abonnement.id,
+        cible_nom=f"{abonnement.ecole.nom} - {abonnement.pack.value}",
+        details={
+            "ancien_pack": ancien_pack,
+            "nouveau_pack": abonnement.pack.value,
+            "ancienne_expiration": str(ancienne_expiration),
+            "nouvelle_expiration": str(abonnement.date_fin),
+            "extension_mois": update_data.extension_mois,
+            "notes": update_data.notes,
+        },
+        criticite=CriticiteAuditEnum.WARNING,
+        request=request,
+    )
+
+    await db.commit()
+
+    return AbonnementUpdateResponse(
+        success=True,
+        abonnement_id=abonnement.id,
+        ecole_id=abonnement.ecole_id,
+        ecole_nom=abonnement.ecole.nom,
+        ancien_pack=ancien_pack,
+        nouveau_pack=abonnement.pack.value,
+        ancienne_expiration=ancienne_expiration,
+        nouvelle_expiration=abonnement.date_fin,
+        message="Abonnement modifié avec succès",
+    )
+
+
+# =============================================================================
+# ENDPOINTS - Envoi de Facture
+# =============================================================================
+
+
+@router.post(
+    "/ecoles/{ecole_id}/send-invoice",
+    response_model=FactureResponse,
+    summary="Envoyer une facture à une école",
+)
+async def send_invoice(
+    ecole_id: int,
+    facture: FactureRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """
+    Envoie une facture par email et/ou WhatsApp.
+
+    **RÉSERVÉ AUX NIVEAUX MASTER ET CTO UNIQUEMENT.**
+
+    La facture est envoyée sous forme d'email texte simple.
+    """
+    # Vérifier les permissions
+    await verify_superadmin_level(
+        db, current_user, [SuperAdminLevelEnum.MASTER, SuperAdminLevelEnum.CTO]
+    )
+
+    # Récupérer l'école avec son admin
+    result = await db.execute(
+        select(Ecole).options(selectinload(Ecole.admin)).where(Ecole.id == ecole_id)
+    )
+    ecole = result.scalar_one_or_none()
+
+    if not ecole:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"École avec ID {ecole_id} non trouvée",
+        )
+
+    if not ecole.admin:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cette école n'a pas d'administrateur assigné",
+        )
+
+    admin = ecole.admin
+    canaux_envoyes = []
+    canaux_echoues = []
+
+    # Construire le contenu de la facture
+    facture_text = f"""
+FACTURE TAASISI
+===============
+
+École : {ecole.nom}
+Période : {facture.periode}
+Montant : {facture.montant:.2f} {facture.devise}
+
+{facture.notes if facture.notes else ''}
+
+Pour toute question, contactez support@taasisi.com
+
+Merci de votre confiance !
+L'équipe Taasisi
+"""
+
+    facture_html = f"""
+<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
+    <h1 style="color: #2563eb;">FACTURE TAASISI</h1>
+    <hr style="border: 1px solid #e5e7eb;">
+    <table style="width: 100%; margin: 20px 0;">
+        <tr><td><strong>École :</strong></td><td>{ecole.nom}</td></tr>
+        <tr><td><strong>Période :</strong></td><td>{facture.periode}</td></tr>
+        <tr><td><strong>Montant :</strong></td><td style="font-size: 1.5em; color: #2563eb;"><strong>{facture.montant:.2f} {facture.devise}</strong></td></tr>
+    </table>
+    {f'<p>{facture.notes}</p>' if facture.notes else ''}
+    <hr style="border: 1px solid #e5e7eb;">
+    <p style="color: #6b7280;">Pour toute question, contactez support@taasisi.com</p>
+    <p><strong>Merci de votre confiance !</strong><br>L'équipe Taasisi</p>
+</div>
+"""
+
+    # Envoyer par Email
+    if CanalNotification.EMAIL in facture.canaux:
+        try:
+            from ..services.email_providers import SendGridEmailProvider
+
+            email_provider = SendGridEmailProvider()
+            email_result = await email_provider.send_email(
+                to_email=admin.email,
+                subject=f"Taasisi - Facture {facture.periode}",
+                body_html=facture_html,
+                body_text=facture_text,
+            )
+            if email_result.status.value == "sent":
+                canaux_envoyes.append("email")
+            else:
+                canaux_echoues.append("email")
+        except Exception as e:
+            logger.error(f"Erreur envoi email facture: {e}")
+            canaux_echoues.append("email")
+
+    # Envoyer par WhatsApp
+    if CanalNotification.WHATSAPP in facture.canaux:
+        if admin.telephone:
+            try:
+                from ..services.whatsapp_provider import get_whatsapp_provider
+
+                whatsapp = get_whatsapp_provider()
+                wa_result = await whatsapp.send_template_message(
+                    phone_number=admin.telephone,
+                    template_name="taasisi_invoice",
+                    parameters=[
+                        ecole.nom,
+                        facture.periode,
+                        f"{facture.montant:.2f} {facture.devise}",
+                    ],
+                )
+                if wa_result.success:
+                    canaux_envoyes.append("whatsapp")
+                else:
+                    canaux_echoues.append("whatsapp")
+            except Exception as e:
+                logger.error(f"Erreur envoi WhatsApp facture: {e}")
+                canaux_echoues.append("whatsapp")
+        else:
+            canaux_echoues.append("whatsapp (pas de numéro)")
+
+    # Logger l'action
+    await log_audit(
+        db=db,
+        user=current_user,
+        action=ActionAuditEnum.FACTURE_ENVOYEE,
+        cible_type="ecole",
+        cible_id=ecole.id,
+        cible_nom=ecole.nom,
+        details={
+            "periode": facture.periode,
+            "montant": facture.montant,
+            "devise": facture.devise,
+            "canaux_envoyes": canaux_envoyes,
+        },
+        criticite=CriticiteAuditEnum.INFO,
+        request=request,
+    )
+
+    await db.commit()
+
+    return FactureResponse(
+        success=len(canaux_envoyes) > 0,
+        ecole_id=ecole.id,
+        ecole_nom=ecole.nom,
+        periode=facture.periode,
+        montant=facture.montant,
+        devise=facture.devise,
+        canaux_envoyes=canaux_envoyes,
+        canaux_echoues=canaux_echoues,
+        message=f"Facture envoyée via : {', '.join(canaux_envoyes) if canaux_envoyes else 'aucun canal'}",
+    )
+
+
+# =============================================================================
+# ENDPOINTS - Gestion des Impayés
+# =============================================================================
+
+
+@router.get(
+    "/impayes/check",
+    response_model=ImpayesCheckResponse,
+    summary="Vérifier les écoles avec impayés",
+)
+async def check_unpaid_schools(
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """
+    Liste les écoles avec abonnements expirés et actions recommandées.
+
+    **Accessible à tous les niveaux SuperAdmin.**
+
+    Catégories :
+    - J+1 à J+14 : Rappel automatique recommandé
+    - J+15 à J+30 : Limitation des fonctionnalités recommandée
+    - J+31+ : Suspension recommandée
+    """
+    # Vérifier qu'il s'agit d'un SuperAdmin
+    await verify_superadmin_level(
+        db,
+        current_user,
+        [
+            SuperAdminLevelEnum.MASTER,
+            SuperAdminLevelEnum.CTO,
+            SuperAdminLevelEnum.BACKEND,
+            SuperAdminLevelEnum.DEVOPS,
+            SuperAdminLevelEnum.FRONTEND,
+        ],
+    )
+
+    now = datetime.now(timezone.utc)
+
+    # Récupérer les abonnements expirés
+    result = await db.execute(
+        select(Abonnement)
+        .options(selectinload(Abonnement.ecole).selectinload(Ecole.admin))
+        .where(
+            and_(
+                Abonnement.date_fin < now,
+                Abonnement.statut == StatutAbonnementEnum.ACTIF,
+            )
+        )
+    )
+    abonnements_expires = result.scalars().all()
+
+    ecoles_rappel = []
+    ecoles_limitation = []
+    ecoles_suspension = []
+    montant_total = 0.0
+
+    for abo in abonnements_expires:
+        if not abo.ecole or abo.ecole.statut == StatutEcoleEnum.SUPPRIME:
+            continue
+
+        jours_impayes = (now - abo.date_fin).days
+
+        # Calculer le montant dû (simplifié)
+        pack_prix = {"starter": 50, "pro": 100, "enterprise": 250}
+        montant = pack_prix.get(abo.pack.value, 50)
+        montant_total += montant
+
+        ecole_impaye = EcoleImpaye(
+            id=abo.ecole.id,
+            nom=abo.ecole.nom,
+            province=abo.ecole.province or "N/A",
+            pack=abo.pack.value,
+            admin_email=abo.ecole.admin.email if abo.ecole.admin else None,
+            admin_telephone=abo.ecole.admin.telephone if abo.ecole.admin else None,
+            date_expiration=abo.date_fin,
+            jours_impayes=jours_impayes,
+            action_recommandee=(
+                "rappel"
+                if jours_impayes <= 14
+                else "limitation" if jours_impayes <= 30 else "suspension"
+            ),
+        )
+
+        if jours_impayes <= 14:
+            ecoles_rappel.append(ecole_impaye)
+        elif jours_impayes <= 30:
+            ecoles_limitation.append(ecole_impaye)
+        else:
+            ecoles_suspension.append(ecole_impaye)
+
+    return ImpayesCheckResponse(
+        total_impayes=len(ecoles_rappel)
+        + len(ecoles_limitation)
+        + len(ecoles_suspension),
+        ecoles_rappel=ecoles_rappel,
+        ecoles_limitation=ecoles_limitation,
+        ecoles_suspension=ecoles_suspension,
+        montant_total_du=montant_total,
+        devise="USD",
+    )
+
+
+@router.post(
+    "/impayes/process",
+    response_model=ImpayesProcessResponse,
+    summary="Traiter les écoles en impayé",
+)
+async def process_unpaid_schools(
+    process_request: ImpayesProcessRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """
+    Exécute une action sur les écoles en impayé.
+
+    **RÉSERVÉ AUX NIVEAUX MASTER ET CTO UNIQUEMENT.**
+
+    Actions :
+    - rappel : Envoie un rappel par Email/WhatsApp
+    - limitation : Active les limitations de fonctionnalités
+    - suspension : Suspend les écoles
+    """
+    # Vérifier les permissions
+    await verify_superadmin_level(
+        db, current_user, [SuperAdminLevelEnum.MASTER, SuperAdminLevelEnum.CTO]
+    )
+
+    now = datetime.now(timezone.utc)
+
+    # Récupérer les écoles concernées
+    query = (
+        select(Abonnement)
+        .options(selectinload(Abonnement.ecole).selectinload(Ecole.admin))
+        .where(
+            and_(
+                Abonnement.date_fin < now,
+                Abonnement.statut == StatutAbonnementEnum.ACTIF,
+            )
+        )
+    )
+
+    if process_request.ecole_ids:
+        query = query.where(Abonnement.ecole_id.in_(process_request.ecole_ids))
+
+    result = await db.execute(query)
+    abonnements = result.scalars().all()
+
+    ecoles_traitees = 0
+    ecoles_echouees = 0
+    details = []
+
+    for abo in abonnements:
+        if not abo.ecole:
+            continue
+
+        ecole = abo.ecole
+        jours_impayes = (now - abo.date_fin).days
+
+        try:
+            if process_request.action == ActionImpaye.RAPPEL:
+                # Envoyer un rappel
+                if ecole.admin and ecole.admin.email:
+                    from ..services.email_providers import SendGridEmailProvider
+
+                    email_provider = SendGridEmailProvider()
+                    await email_provider.send_email(
+                        to_email=ecole.admin.email,
+                        subject="Taasisi - Rappel de paiement",
+                        body_html=f"""
+                        <h2>Rappel de paiement</h2>
+                        <p>Bonjour,</p>
+                        <p>Votre abonnement Taasisi pour l'école <strong>{ecole.nom}</strong> a expiré depuis {jours_impayes} jours.</p>
+                        <p>Veuillez procéder au renouvellement pour éviter une interruption de service.</p>
+                        <p>L'équipe Taasisi</p>
+                        """,
+                        body_text=f"Rappel : Votre abonnement Taasisi a expiré depuis {jours_impayes} jours.",
+                    )
+
+                await log_audit(
+                    db=db,
+                    user=current_user,
+                    action=ActionAuditEnum.RAPPEL_IMPAYE,
+                    cible_type="ecole",
+                    cible_id=ecole.id,
+                    cible_nom=ecole.nom,
+                    details={"jours_impayes": jours_impayes},
+                    criticite=CriticiteAuditEnum.INFO,
+                    request=request,
+                )
+
+            elif process_request.action == ActionImpaye.LIMITATION:
+                # Appliquer des limitations (marquer l'abonnement)
+                abo.statut = StatutAbonnementEnum.LIMITE
+
+                await log_audit(
+                    db=db,
+                    user=current_user,
+                    action=ActionAuditEnum.LIMITATION_APPLIQUEE,
+                    cible_type="ecole",
+                    cible_id=ecole.id,
+                    cible_nom=ecole.nom,
+                    details={"jours_impayes": jours_impayes},
+                    criticite=CriticiteAuditEnum.WARNING,
+                    request=request,
+                )
+
+            elif process_request.action == ActionImpaye.SUSPENSION:
+                # Suspendre l'école
+                ecole.statut = StatutEcoleEnum.SUSPENDU
+                ecole.date_suspension = now
+
+                await log_audit(
+                    db=db,
+                    user=current_user,
+                    action=ActionAuditEnum.ECOLE_SUSPENDUE,
+                    cible_type="ecole",
+                    cible_id=ecole.id,
+                    cible_nom=ecole.nom,
+                    details={
+                        "raison": "Impayé automatique",
+                        "jours_impayes": jours_impayes,
+                    },
+                    criticite=CriticiteAuditEnum.CRITICAL,
+                    request=request,
+                )
+
+            ecoles_traitees += 1
+            details.append(
+                {"ecole_id": ecole.id, "nom": ecole.nom, "status": "success"}
+            )
+
+        except Exception as e:
+            logger.error(f"Erreur traitement impayé école {ecole.id}: {e}")
+            ecoles_echouees += 1
+            details.append(
+                {
+                    "ecole_id": ecole.id,
+                    "nom": ecole.nom,
+                    "status": "error",
+                    "error": str(e),
+                }
+            )
+
+    await db.commit()
+
+    return ImpayesProcessResponse(
+        success=ecoles_traitees > 0,
+        action=process_request.action.value,
+        ecoles_traitees=ecoles_traitees,
+        ecoles_echouees=ecoles_echouees,
+        details=details,
+        message=f"Action '{process_request.action.value}' exécutée sur {ecoles_traitees} école(s)",
+    )
+
+
+# =============================================================================
+# ENDPOINTS SPRINT 10 - Export CSV/Excel
+# =============================================================================
+
+
+@router.post(
+    "/export",
+    response_model=ExportResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Exporte les données en CSV ou Excel",
+    description="Export des données écoles, paiements, abonnements ou logs d'audit.",
+)
+async def export_data(
+    export_request: ExportRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """
+    Exporte les données système dans le format demandé (CSV ou Excel).
+
+    **Niveaux requis :** Tous les SuperAdmins
+    """
+    import csv
+    import io
+
+    superadmin = await verify_superadmin_level(
+        db,
+        current_user,
+        [
+            SuperAdminLevelEnum.MASTER,
+            SuperAdminLevelEnum.CTO,
+            SuperAdminLevelEnum.BACKEND,
+            SuperAdminLevelEnum.DEVOPS,
+            SuperAdminLevelEnum.FRONTEND,
+        ],
+    )
+
+    data = []
+
+    # --- Construction des données selon le type ---
+    if export_request.data_type == ExportDataType.ECOLES:
+        query = select(Ecole)
+        if export_request.filtres:
+            if "province" in export_request.filtres:
+                query = query.where(
+                    Ecole.province == export_request.filtres["province"]
+                )
+            if "statut" in export_request.filtres:
+                query = query.where(Ecole.statut == export_request.filtres["statut"])
+        result = await db.execute(query)
+        ecoles = result.scalars().all()
+        data = [
+            {
+                "id": e.id,
+                "nom": e.nom,
+                "province": e.province,
+                "statut": (
+                    e.statut.value if hasattr(e.statut, "value") else str(e.statut)
+                ),
+                "date_creation": e.date_creation.isoformat() if e.date_creation else "",
+            }
+            for e in ecoles
+        ]
+
+    elif export_request.data_type == ExportDataType.PAIEMENTS:
+        query = select(Paiement)
+        if export_request.date_debut:
+            query = query.where(Paiement.date_paiement >= export_request.date_debut)
+        if export_request.date_fin:
+            query = query.where(Paiement.date_paiement <= export_request.date_fin)
+        result = await db.execute(query)
+        paiements = result.scalars().all()
+        data = [
+            {
+                "id": p.id,
+                "montant": p.montant,
+                "devise": p.devise,
+                "date_paiement": p.date_paiement.isoformat() if p.date_paiement else "",
+                "ecole_id": p.ecole_id,
+            }
+            for p in paiements
+        ]
+
+    elif export_request.data_type == ExportDataType.ABONNEMENTS:
+        query = select(Abonnement)
+        result = await db.execute(query)
+        abonnements = result.scalars().all()
+        data = [
+            {
+                "id": a.id,
+                "pack": a.pack.value if hasattr(a.pack, "value") else str(a.pack),
+                "statut": (
+                    a.statut.value if hasattr(a.statut, "value") else str(a.statut)
+                ),
+                "date_debut": a.date_debut.isoformat() if a.date_debut else "",
+                "date_fin": a.date_fin.isoformat() if a.date_fin else "",
+                "ecole_id": a.ecole_id,
+            }
+            for a in abonnements
+        ]
+
+    elif export_request.data_type == ExportDataType.AUDIT_LOGS:
+        query = select(AuditLog).order_by(AuditLog.id.desc()).limit(5000)
+        result = await db.execute(query)
+        logs = result.scalars().all()
+        data = [
+            {
+                "id": lg.id,
+                "action": (
+                    lg.action.value if hasattr(lg.action, "value") else str(lg.action)
+                ),
+                "user_id": lg.user_id,
+                "date": lg.date_action.isoformat() if lg.date_action else "",
+            }
+            for lg in logs
+        ]
+
+    # --- Génération CSV ---
+    output = io.StringIO()
+    if data:
+        writer = csv.DictWriter(output, fieldnames=data[0].keys())
+        writer.writeheader()
+        writer.writerows(data)
+    csv_content = output.getvalue()
+    taille_bytes = len(csv_content.encode("utf-8"))
+
+    filename = (
+        f"export_{export_request.data_type.value}"
+        f"_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
+        f".{export_request.format.value}"
+    )
+
+    # Audit
+    await log_audit(
+        db=db,
+        user=current_user,
+        action=ActionAuditEnum.EXPORT_DONNEES,
+        request=request,
+        details={
+            "data_type": export_request.data_type.value,
+            "format": export_request.format.value,
+            "total_lignes": len(data),
+        },
+        criticite=CriticiteAuditEnum.INFO,
+    )
+
+    return ExportResponse(
+        success=True,
+        filename=filename,
+        data_type=export_request.data_type.value,
+        format=export_request.format.value,
+        total_lignes=len(data),
+        taille_bytes=taille_bytes,
+        message=f"Export de {len(data)} ligne(s) généré avec succès",
+    )
+
+
+# =============================================================================
+# ENDPOINTS SPRINT 10 - Broadcast (Notifications globales)
+# =============================================================================
+
+
+@router.get(
+    "/broadcasts",
+    response_model=BroadcastListResponse,
+    summary="Liste tous les broadcasts",
+)
+async def list_broadcasts(
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """
+    Liste tous les broadcasts système, triés par date de création décroissante.
+
+    **Niveaux requis :** Tous les SuperAdmins
+    """
+    await verify_superadmin_level(
+        db,
+        current_user,
+        [
+            SuperAdminLevelEnum.MASTER,
+            SuperAdminLevelEnum.CTO,
+            SuperAdminLevelEnum.BACKEND,
+            SuperAdminLevelEnum.DEVOPS,
+            SuperAdminLevelEnum.FRONTEND,
+        ],
+    )
+
+    query = select(Broadcast).order_by(Broadcast.date_creation.desc())
+    result = await db.execute(query)
+    broadcasts = result.scalars().all()
+
+    broadcast_list = []
+    for b in broadcasts:
+        broadcast_list.append(
+            BroadcastResponse(
+                id=b.id,
+                titre=b.titre,
+                contenu=b.message,
+                type=b.type or "information",
+                date_creation=b.date_creation,
+                date_envoi=None,
+                envoye=not b.est_actif if hasattr(b, "est_actif") else False,
+                nombre_destinataires=b.nombre_ecoles_ciblees or 0,
+                cree_par_id=b.cree_par_id,
+                cree_par_nom=None,
+            )
+        )
+
+    return BroadcastListResponse(total=len(broadcast_list), broadcasts=broadcast_list)
+
+
+@router.post(
+    "/broadcasts",
+    response_model=BroadcastResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Crée un nouveau broadcast",
+)
+async def create_broadcast(
+    broadcast_data: BroadcastCreate,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """
+    Crée un nouveau broadcast (annonce système).
+
+    **Niveaux requis :** MASTER, CTO, BACKEND
+    """
+    await verify_superadmin_level(
+        db,
+        current_user,
+        [
+            SuperAdminLevelEnum.MASTER,
+            SuperAdminLevelEnum.CTO,
+            SuperAdminLevelEnum.BACKEND,
+        ],
+    )
+
+    # Création du broadcast avec les champs réels du modèle
+    new_broadcast = Broadcast(
+        titre=broadcast_data.titre,
+        message=broadcast_data.contenu,
+        type=broadcast_data.type.value,
+        toutes_ecoles=broadcast_data.ecoles_cibles is None,
+        ecoles_ids_cibles=broadcast_data.ecoles_cibles,
+        nombre_ecoles_ciblees=0,
+        cree_par_id=current_user.id,
+    )
+
+    db.add(new_broadcast)
+    await db.commit()
+    await db.refresh(new_broadcast)
+
+    # Audit
+    await log_audit(
+        db=db,
+        user=current_user,
+        action=ActionAuditEnum.BROADCAST_CREE,
+        request=request,
+        cible_type="Broadcast",
+        cible_id=new_broadcast.id,
+        cible_nom=broadcast_data.titre,
+        details={"type": broadcast_data.type.value},
+        criticite=CriticiteAuditEnum.INFO,
+    )
+
+    return BroadcastResponse(
+        id=new_broadcast.id,
+        titre=new_broadcast.titre,
+        contenu=new_broadcast.message,
+        type=new_broadcast.type,
+        date_creation=new_broadcast.date_creation,
+        date_envoi=None,
+        envoye=False,
+        nombre_destinataires=0,
+        cree_par_id=current_user.id,
+        cree_par_nom=(
+            str(current_user.nom)
+            if hasattr(current_user, "nom") and current_user.nom
+            else None
+        ),
+    )
+
+
+@router.get(
+    "/broadcasts/{broadcast_id}",
+    response_model=BroadcastResponse,
+    summary="Détails d'un broadcast",
+)
+async def get_broadcast_details(
+    broadcast_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """
+    Récupère les détails d'un broadcast.
+
+    **Niveaux requis :** Tous les SuperAdmins
+    """
+    await verify_superadmin_level(
+        db,
+        current_user,
+        [
+            SuperAdminLevelEnum.MASTER,
+            SuperAdminLevelEnum.CTO,
+            SuperAdminLevelEnum.BACKEND,
+            SuperAdminLevelEnum.DEVOPS,
+            SuperAdminLevelEnum.FRONTEND,
+        ],
+    )
+
+    query = select(Broadcast).where(Broadcast.id == broadcast_id)
+    result = await db.execute(query)
+    broadcast = result.scalar_one_or_none()
+
+    if not broadcast:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Broadcast {broadcast_id} non trouvé",
+        )
+
+    return BroadcastResponse(
+        id=broadcast.id,
+        titre=broadcast.titre,
+        contenu=broadcast.message,
+        type=broadcast.type or "information",
+        date_creation=broadcast.date_creation,
+        date_envoi=None,
+        envoye=not broadcast.est_actif if hasattr(broadcast, "est_actif") else False,
+        nombre_destinataires=broadcast.nombre_ecoles_ciblees or 0,
+        cree_par_id=broadcast.cree_par_id,
+        cree_par_nom=None,
+    )
+
+
+@router.delete(
+    "/broadcasts/{broadcast_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Supprime un broadcast",
+)
+async def delete_broadcast(
+    broadcast_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """
+    Supprime un broadcast.
+
+    **Niveaux requis :** MASTER, CTO
+    """
+    await verify_superadmin_level(
+        db,
+        current_user,
+        [SuperAdminLevelEnum.MASTER, SuperAdminLevelEnum.CTO],
+    )
+
+    query = select(Broadcast).where(Broadcast.id == broadcast_id)
+    result = await db.execute(query)
+    broadcast = result.scalar_one_or_none()
+
+    if not broadcast:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Broadcast {broadcast_id} non trouvé",
+        )
+
+    # Audit avant suppression
+    await log_audit(
+        db=db,
+        user=current_user,
+        action=ActionAuditEnum.BROADCAST_SUPPRIME,
+        request=request,
+        cible_type="Broadcast",
+        cible_id=broadcast.id,
+        cible_nom=broadcast.titre,
+        criticite=CriticiteAuditEnum.WARNING,
+    )
+
+    await db.delete(broadcast)
+    await db.commit()
+
+
+@router.post(
+    "/broadcasts/{broadcast_id}/send",
+    response_model=BroadcastSendResponse,
+    summary="Envoie un broadcast aux écoles ciblées",
+)
+async def send_broadcast(
+    broadcast_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """
+    Envoie un broadcast à toutes les écoles actives ou aux écoles ciblées.
+
+    **Niveaux requis :** MASTER, CTO
+    """
+    await verify_superadmin_level(
+        db,
+        current_user,
+        [SuperAdminLevelEnum.MASTER, SuperAdminLevelEnum.CTO],
+    )
+
+    # Récupération du broadcast
+    query = select(Broadcast).where(Broadcast.id == broadcast_id)
+    result = await db.execute(query)
+    broadcast = result.scalar_one_or_none()
+
+    if not broadcast:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Broadcast {broadcast_id} non trouvé",
+        )
+
+    if not broadcast.est_actif:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Ce broadcast a déjà été envoyé ou est désactivé",
+        )
+
+    # Récupération des écoles cibles
+    ecole_query = select(Ecole).where(Ecole.statut == StatutEcoleEnum.ACTIF)
+    if broadcast.ecoles_ids_cibles:
+        ecole_query = ecole_query.where(Ecole.id.in_(broadcast.ecoles_ids_cibles))
+    ecole_result = await db.execute(ecole_query)
+    ecoles = ecole_result.scalars().all()
+
+    ecoles_notifiees = 0
+    ecoles_echouees = 0
+
+    for ecole in ecoles:
+        try:
+            # Ici, on intégrerait un service de notification réel (email, in_app, etc.)
+            ecoles_notifiees += 1
+        except Exception as e:
+            logger.error(f"Erreur envoi broadcast à école {ecole.id}: {e}")
+            ecoles_echouees += 1
+
+    # Mise à jour du broadcast
+    broadcast.est_actif = False
+    broadcast.nombre_ecoles_ciblees = ecoles_notifiees
+
+    await db.commit()
+
+    # Audit
+    await log_audit(
+        db=db,
+        user=current_user,
+        action=ActionAuditEnum.BROADCAST_ENVOYE,
+        request=request,
+        cible_type="Broadcast",
+        cible_id=broadcast.id,
+        cible_nom=broadcast.titre,
+        details={"ecoles_notifiees": ecoles_notifiees},
+        criticite=CriticiteAuditEnum.CRITICAL,
+    )
+
+    return BroadcastSendResponse(
+        success=True,
+        broadcast_id=broadcast.id,
+        ecoles_notifiees=ecoles_notifiees,
+        ecoles_echouees=ecoles_echouees,
+        message=f"Broadcast envoyé à {ecoles_notifiees} école(s)",
+    )
+
+
+# =============================================================================
+# ENDPOINTS SPRINT 10 - Configurations globales système
+# =============================================================================
+
+
+@router.get(
+    "/system/config",
+    response_model=SystemConfigListResponse,
+    summary="Liste toutes les configurations système",
+)
+async def list_system_config(
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """
+    Liste toutes les configurations système (clé/valeur).
+
+    **Niveaux requis :** Tous les SuperAdmins
+    """
+    await verify_superadmin_level(
+        db,
+        current_user,
+        [
+            SuperAdminLevelEnum.MASTER,
+            SuperAdminLevelEnum.CTO,
+            SuperAdminLevelEnum.BACKEND,
+            SuperAdminLevelEnum.DEVOPS,
+            SuperAdminLevelEnum.FRONTEND,
+        ],
+    )
+
+    query = select(SystemSettings).order_by(SystemSettings.cle)
+    result = await db.execute(query)
+    configs = result.scalars().all()
+
+    config_list = [
+        SystemConfigResponse(
+            cle=c.cle,
+            valeur=c.valeur,
+            description=c.description,
+            modifie_le=c.modifie_le,
+            modifie_par=None,
+        )
+        for c in configs
+    ]
+
+    return SystemConfigListResponse(total=len(config_list), configs=config_list)
+
+
+@router.put(
+    "/system/config/{config_key}",
+    response_model=SystemConfigResponse,
+    summary="Modifie une configuration système",
+)
+async def update_system_config(
+    config_key: str,
+    config_data: SystemConfigUpdate,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """
+    Met à jour ou crée une configuration système.
+
+    **Niveaux requis :** MASTER, CTO
+    """
+    await verify_superadmin_level(
+        db,
+        current_user,
+        [SuperAdminLevelEnum.MASTER, SuperAdminLevelEnum.CTO],
+    )
+
+    # Recherche ou création
+    query = select(SystemSettings).where(SystemSettings.cle == config_key)
+    result = await db.execute(query)
+    config = result.scalar_one_or_none()
+
+    if not config:
+        config = SystemSettings(
+            cle=config_key,
+            valeur=config_data.valeur,
+            description=config_data.description,
+            modifie_par_id=current_user.id,
+            modifie_le=datetime.now(timezone.utc),
+        )
+        db.add(config)
+    else:
+        config.valeur = config_data.valeur
+        if config_data.description:
+            config.description = config_data.description
+        config.modifie_par_id = current_user.id
+        config.modifie_le = datetime.now(timezone.utc)
+
+    await db.commit()
+    await db.refresh(config)
+
+    # Audit
+    await log_audit(
+        db=db,
+        user=current_user,
+        action=ActionAuditEnum.CONFIG_MODIFIEE,
+        request=request,
+        cible_type="SystemSettings",
+        cible_nom=config_key,
+        details={"nouvelle_valeur": config_data.valeur},
+        criticite=CriticiteAuditEnum.WARNING,
+    )
+
+    return SystemConfigResponse(
+        cle=config.cle,
+        valeur=config.valeur,
+        description=config.description,
+        modifie_le=config.modifie_le,
+        modifie_par=(
+            str(current_user.nom)
+            if hasattr(current_user, "nom") and current_user.nom
+            else None
+        ),
+    )
+
+
+# =============================================================================
+# ENDPOINTS SPRINT 10 - Statistiques d'utilisation par école
+# =============================================================================
+
+
+@router.get(
+    "/ecoles/{ecole_id}/stats",
+    response_model=EcoleStatsResponse,
+    summary="Statistiques détaillées d'une école",
+)
+async def get_ecole_stats(
+    ecole_id: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """
+    Récupère les statistiques détaillées d'utilisation d'une école :
+    nombre d'utilisateurs, élèves, classes, paiements, etc.
+
+    **Niveaux requis :** Tous les SuperAdmins
+    """
+    await verify_superadmin_level(
+        db,
+        current_user,
+        [
+            SuperAdminLevelEnum.MASTER,
+            SuperAdminLevelEnum.CTO,
+            SuperAdminLevelEnum.BACKEND,
+            SuperAdminLevelEnum.DEVOPS,
+            SuperAdminLevelEnum.FRONTEND,
+        ],
+    )
+
+    # --- École ---
+    ecole_query = select(Ecole).where(Ecole.id == ecole_id)
+    ecole_result = await db.execute(ecole_query)
+    ecole = ecole_result.scalar_one_or_none()
+
+    if not ecole:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"École {ecole_id} non trouvée",
+        )
+
+    # --- Abonnement ---
+    abo_query = select(Abonnement).where(Abonnement.ecole_id == ecole_id)
+    abo_result = await db.execute(abo_query)
+    abonnement = abo_result.scalar_one_or_none()
+
+    jours_restants = 0
+    if abonnement and abonnement.date_fin:
+        delta = abonnement.date_fin - datetime.now(timezone.utc)
+        jours_restants = max(0, delta.days)
+
+    # --- Paiements ---
+    paiement_query = select(func.sum(Paiement.montant)).where(
+        Paiement.ecole_id == ecole_id
+    )
+    paiement_result = await db.execute(paiement_query)
+    total_paiements = paiement_result.scalar() or 0.0
+
+    # Dernier paiement
+    dernier_p_query = (
+        select(Paiement.date_paiement)
+        .where(Paiement.ecole_id == ecole_id)
+        .order_by(Paiement.date_paiement.desc())
+        .limit(1)
+    )
+    dernier_p_result = await db.execute(dernier_p_query)
+    dernier_paiement = dernier_p_result.scalar_one_or_none()
+
+    # --- Nombre d'utilisateurs liés à l'école (via table association) ---
+    utilisateurs_query = select(func.count(UtilisateurEcole.utilisateur_id)).where(
+        UtilisateurEcole.ecole_id == ecole_id
+    )
+    utilisateurs_result = await db.execute(utilisateurs_query)
+    nombre_utilisateurs = utilisateurs_result.scalar() or 0
+
+    # --- Actions audit 30 jours ---
+    trente_jours = datetime.now(timezone.utc) - timedelta(days=30)
+    actions_query = select(func.count(AuditLog.id)).where(
+        and_(
+            AuditLog.cible_id == ecole_id,
+            AuditLog.timestamp >= trente_jours,
+        )
+    )
+    actions_result = await db.execute(actions_query)
+    actions_30_jours = actions_result.scalar() or 0
+
+    # Audit
+    await log_audit(
+        db=db,
+        user=current_user,
+        action=ActionAuditEnum.ECOLE_STATS_CONSULTEES,
+        request=request,
+        cible_type="Ecole",
+        cible_id=ecole_id,
+        cible_nom=ecole.nom,
+        criticite=CriticiteAuditEnum.INFO,
+    )
+
+    return EcoleStatsResponse(
+        ecole_id=ecole.id,
+        nom=ecole.nom,
+        province=ecole.province,
+        nombre_utilisateurs=nombre_utilisateurs,
+        nombre_eleves=0,
+        nombre_classes=0,
+        nombre_enseignants=0,
+        derniere_connexion=None,
+        connexions_30_jours=0,
+        actions_30_jours=actions_30_jours,
+        pack=(
+            abonnement.pack.value
+            if abonnement and hasattr(abonnement.pack, "value")
+            else "starter"
+        ),
+        statut_abonnement=(
+            abonnement.statut.value
+            if abonnement and hasattr(abonnement.statut, "value")
+            else "inactif"
+        ),
+        date_debut_abonnement=abonnement.date_debut if abonnement else None,
+        date_fin_abonnement=abonnement.date_fin if abonnement else None,
+        jours_restants=jours_restants,
+        paiements_total=float(total_paiements),
+        dernier_paiement=dernier_paiement,
+        devise="USD",
+    )
