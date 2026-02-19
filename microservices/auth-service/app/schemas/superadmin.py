@@ -672,6 +672,39 @@ class TeamMemberCreateResponse(BaseModel):
 
 
 # =============================================================================
+# SCHÉMAS - Changement de Mot de Passe SuperAdmin
+# =============================================================================
+
+
+class ChangePasswordRequest(BaseModel):
+    """
+    Schéma pour le changement de mot de passe d'un SuperAdmin.
+
+    Le SuperAdmin doit fournir son mot de passe actuel pour vérification,
+    puis le nouveau mot de passe (minimum 12 caractères) et sa confirmation.
+    """
+
+    mot_de_passe_actuel: str = Field(
+        ..., min_length=1, description="Mot de passe actuel pour vérification"
+    )
+    nouveau_mot_de_passe: str = Field(
+        ...,
+        min_length=12,
+        description="Nouveau mot de passe (minimum 12 caractères)",
+    )
+    confirmation_mot_de_passe: str = Field(
+        ..., description="Confirmation du nouveau mot de passe"
+    )
+
+
+class ChangePasswordResponse(BaseModel):
+    """Schéma de réponse après changement de mot de passe."""
+
+    success: bool
+    message: str
+
+
+# =============================================================================
 # SCHÉMAS - Suppression d'École (Soft-Delete)
 # =============================================================================
 
@@ -1118,3 +1151,70 @@ class EcoleStatsResponse(BaseModel):
     paiements_total: float = 0.0
     dernier_paiement: Optional[datetime] = None
     devise: str = "USD"
+
+
+# =============================================================================
+# SCHÉMAS - Promotion Essai Gratuit
+# =============================================================================
+
+
+class PromotionEssaiGratuitRequest(BaseModel):
+    """
+    Schéma pour attribuer un essai gratuit à une ou plusieurs écoles.
+
+    RÉSERVÉ AUX NIVEAUX MASTER ET CTO UNIQUEMENT.
+
+    Permet d'offrir un accès complet gratuit pendant une durée définie.
+    L'abonnement passe en statut ESSAI avec montant à 0 USD.
+    """
+
+    ecole_ids: List[int] = Field(
+        ...,
+        min_length=1,
+        description="Liste des IDs des écoles bénéficiaires (1 ou plusieurs)",
+    )
+    duree_jours: int = Field(
+        ...,
+        ge=1,
+        le=365,
+        description="Durée de l'essai en jours (1-365)",
+    )
+    pack: PackAbonnement = Field(
+        default=PackAbonnement.PRO,
+        description="Pack offert pendant l'essai (défaut : PRO pour montrer toute la valeur)",
+    )
+    raison: str = Field(
+        ...,
+        min_length=5,
+        max_length=500,
+        description="Raison de la promotion (pour l'audit log)",
+    )
+    notifier_ecoles: bool = Field(
+        default=True,
+        description="Envoyer une notification aux écoles bénéficiaires",
+    )
+
+
+class PromotionEcoleResultat(BaseModel):
+    """Résultat de l'attribution d'essai gratuit pour une école."""
+
+    ecole_id: int
+    ecole_nom: str
+    success: bool
+    message: str
+    date_debut: Optional[date] = None
+    date_fin: Optional[date] = None
+    pack: Optional[str] = None
+
+
+class PromotionEssaiGratuitResponse(BaseModel):
+    """Schéma de réponse globale après attribution d'essai gratuit."""
+
+    success: bool
+    total_ecoles: int
+    ecoles_traitees: int
+    ecoles_echouees: int
+    raison: str
+    duree_jours: int
+    resultats: List[PromotionEcoleResultat]
+    message: str

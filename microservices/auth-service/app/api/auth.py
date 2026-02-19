@@ -35,6 +35,7 @@ from ..core.security import (
     oauth2_scheme,
     EXCEPTION_IDENTIFIANTS_INVALIDES,
 )
+from ..core.enhanced_security import LoginAttemptTracker
 from ..db.session import get_db
 from ..core.messaging import publish_event
 
@@ -104,7 +105,6 @@ async def authentifier_utilisateur_par_mot_de_passe(
                 getattr(db, "tenant_id", "inconnu"),
             )
             return None
-
 
         if not utilisateur.est_actif:
             logger.warning(
@@ -428,6 +428,7 @@ def obtenir_super_admin_actif_actuel(
 @measure_execution_time(operation_name="connexion_par_mot_de_passe", log_level="INFO")
 async def connexion_par_mot_de_passe(
     donnees_requete: RequeteConnexionMotDePasse,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     x_tenant_id: Optional[str] = Header(None, alias="X-Tenant-ID"),
 ) -> Jeton:
@@ -435,6 +436,21 @@ async def connexion_par_mot_de_passe(
     Authentifie un utilisateur avec son nom d'utilisateur et mot de passe et retourne un jeton JWT.
     """
     tenant_id = x_tenant_id or settings.DEFAULT_TENANT_ID
+    client_ip = request.client.host if request.client else "unknown"
+    rate_limit_identifier = f"{donnees_requete.nom_utilisateur}:{client_ip}"
+
+    # Rate limiting : vérifier si le compte est verrouillé
+    if await LoginAttemptTracker.is_locked_out(rate_limit_identifier):
+        logger.warning(
+            "Tentative de connexion bloquée (rate limit) pour '%s' depuis %s",
+            donnees_requete.nom_utilisateur,
+            client_ip,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Trop de tentatives de connexion. Réessayez dans quelques minutes.",
+        )
+
     logger.info(
         "Tentative de connexion pour '%s' sur le tenant '%s'",
         donnees_requete.nom_utilisateur,
@@ -448,11 +464,16 @@ async def connexion_par_mot_de_passe(
     )
 
     if not utilisateur:
+        # Rate limiting : enregistrer l'échec
+        await LoginAttemptTracker.record_failed_attempt(rate_limit_identifier)
         logger.warning(
             "Échec de connexion : Identifiants invalides pour '%s'",
             donnees_requete.nom_utilisateur,
         )
         raise EXCEPTION_IDENTIFIANTS_INVALIDES
+
+    # Rate limiting : effacer les tentatives après succès
+    await LoginAttemptTracker.clear_attempts(rate_limit_identifier)
 
     # Créer le jeton d'accès
     jti_acces = secrets.token_urlsafe(16)
@@ -776,6 +797,7 @@ async def deconnexion(
             detail="Une erreur s'est produite lors de la déconnexion.",
         )
 
+
 @router.get("/debug-auth")
 async def debug_auth(request: Request, db: AsyncSession = Depends(get_db)):
     """
@@ -786,19 +808,19 @@ async def debug_auth(request: Request, db: AsyncSession = Depends(get_db)):
         "request_info": {
             "path": request.url.path,
             "base_url": str(request.base_url),
-            "headers": dict(request.headers)
+            "headers": dict(request.headers),
         },
         "database": "unknown",
         "admin_found": False,
         "admin_details": None,
-        "total_users": 0
+        "total_users": 0,
     }
-    
+
     try:
         # 1. Vérifier la connexion DB
         await db.execute(text("SELECT 1"))
         status_data["database"] = "connected"
-        
+
         # 2. Chercher l'admin
         stmt = (
             select(Utilisateur)
@@ -807,7 +829,7 @@ async def debug_auth(request: Request, db: AsyncSession = Depends(get_db)):
         )
         result = await db.execute(stmt)
         admin = result.scalars().first()
-        
+
         if admin:
             status_data["admin_found"] = True
             try:
@@ -818,22 +840,24 @@ async def debug_auth(request: Request, db: AsyncSession = Depends(get_db)):
                     "nom_utilisateur": admin.nom_utilisateur,
                     "email": admin.email,
                     "est_actif": admin.est_actif,
-                    "roles_raw": str(admin.roles) # Simple string conversion might work or crash
+                    "roles_raw": str(
+                        admin.roles
+                    ),  # Simple string conversion might work or crash
                 }
             except Exception as e_roles:
-                 status_data["admin_details"] = {
+                status_data["admin_details"] = {
                     "id": str(admin.uuid),
-                    "error_roles": str(e_roles)
-                 }
-            
+                    "error_roles": str(e_roles),
+                }
+
         # 3. Compter les utilisateurs
         count_stmt = select(func.count()).select_from(Utilisateur)
         result_count = await db.execute(count_stmt)
         status_data["total_users"] = result_count.scalar()
-        
+
         status_data["status"] = "ok"
         return status_data
-        
+
     except Exception as e:
         status_data["status"] = "error"
         status_data["error"] = str(e)
@@ -847,50 +871,49 @@ async def fix_admin_roles_v2(db: AsyncSession = Depends(get_db)):
     """
     try:
         # 1. Fetch admin
-        stmt = select(Utilisateur).where(Utilisateur.nom_utilisateur == "admin").options(selectinload(Utilisateur.roles))
+        stmt = (
+            select(Utilisateur)
+            .where(Utilisateur.nom_utilisateur == "admin")
+            .options(selectinload(Utilisateur.roles))
+        )
         result = await db.execute(stmt)
         admin = result.scalars().first()
-        
+
         if not admin:
             return {"status": "error", "message": "Admin user not found"}
-            
+
         # 2. Fetch super_admin role
         stmt_role = select(Role).where(Role.nom == RoleEnum.SUPER_ADMINISTRATEUR)
         result_role = await db.execute(stmt_role)
         super_admin_role = result_role.scalars().first()
-        
+
         if not super_admin_role:
-             return {"status": "error", "message": "Super Admin role not found"}
+            return {"status": "error", "message": "Super Admin role not found"}
 
         # 3. Check and Assign
         current_role_names = [r.nom for r in admin.roles]
-        
+
         # Check by name string to be sure even if object instance differs
         has_role = any(r.nom == RoleEnum.SUPER_ADMINISTRATEUR for r in admin.roles)
-        
+
         if not has_role:
             admin.roles.append(super_admin_role)
             db.add(admin)
             await db.commit()
             await db.refresh(admin)
             return {
-                "status": "fixed", 
-                "message": "Role assigned", 
+                "status": "fixed",
+                "message": "Role assigned",
                 "roles_before": str(current_role_names),
-                "roles_now": str([r.nom for r in admin.roles])
+                "roles_now": str([r.nom for r in admin.roles]),
             }
-        
+
         return {
-            "status": "ok", 
-            "message": "Already has role", 
-            "roles": str(current_role_names)
+            "status": "ok",
+            "message": "Already has role",
+            "roles": str(current_role_names),
         }
-        
+
     except Exception as e:
         await db.rollback()
         return {"status": "error", "message": str(e)}
-
-
-
-
-

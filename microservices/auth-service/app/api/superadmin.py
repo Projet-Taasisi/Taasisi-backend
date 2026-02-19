@@ -126,6 +126,13 @@ from ..schemas.superadmin import (
     SystemConfigResponse,
     SystemConfigListResponse,
     EcoleStatsResponse,
+    # Changement de mot de passe
+    ChangePasswordRequest,
+    ChangePasswordResponse,
+    # Promotion essai gratuit
+    PromotionEssaiGratuitRequest,
+    PromotionEcoleResultat,
+    PromotionEssaiGratuitResponse,
 )
 
 # Logger
@@ -226,17 +233,23 @@ async def log_audit(
     logger.info(f"Audit: {action.value} par {acteur.email} sur {cible_type}:{cible_id}")
 
 
-def generate_temp_password(length: int = 12) -> str:
+def generate_temp_password(length: int = 16) -> str:
     """
-    Génère un mot de passe temporaire sécurisé.
+    Génère un mot de passe temporaire cryptographiquement sécurisé.
 
-    Format : Préfixe + caractères aléatoires + chiffres
-    Exemple : Taasisi2026!Abc123
+    Garantit au moins : 1 majuscule, 1 minuscule, 1 chiffre, 1 caractère spécial.
+    Tous les caractères sont aléatoires (aucun préfixe fixe).
     """
-    prefix = "Taasisi2026!"
-    chars = string.ascii_letters + string.digits
-    random_part = "".join(secrets.choice(chars) for _ in range(length - len(prefix)))
-    return prefix + random_part
+    alphabet = string.ascii_letters + string.digits + "!@#$%&*?"
+    while True:
+        password = "".join(secrets.choice(alphabet) for _ in range(length))
+        if (
+            any(c.isupper() for c in password)
+            and any(c.islower() for c in password)
+            and any(c.isdigit() for c in password)
+            and any(c in "!@#$%&*?" for c in password)
+        ):
+            return password
 
 
 # =============================================================================
@@ -1990,6 +2003,103 @@ def _get_permissions_for_level(niveau) -> dict:
 
 
 # =============================================================================
+# ENDPOINT - Changement de Mot de Passe SuperAdmin
+# =============================================================================
+
+
+@router.post(
+    "/me/change-password",
+    response_model=ChangePasswordResponse,
+    summary="Changer le mot de passe du SuperAdmin connecté",
+    description="""
+    Permet au SuperAdmin connecté de changer son mot de passe.
+
+    **Tous les niveaux** peuvent changer leur propre mot de passe.
+
+    **Sécurités** :
+    - Vérification obligatoire de l'ancien mot de passe
+    - Minimum 12 caractères pour le nouveau mot de passe
+    - Confirmation du nouveau mot de passe
+    - Action tracée dans l'audit log
+    """,
+)
+async def change_superadmin_password(
+    password_data: ChangePasswordRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """Change le mot de passe du SuperAdmin connecté."""
+
+    # Vérifier que c'est bien un SuperAdmin (tous niveaux)
+    superadmin = await verify_superadmin_level(
+        db,
+        current_user,
+        [
+            SuperAdminLevelEnum.MASTER,
+            SuperAdminLevelEnum.CTO,
+            SuperAdminLevelEnum.BACKEND,
+            SuperAdminLevelEnum.DEVOPS,
+            SuperAdminLevelEnum.FRONTEND,
+        ],
+    )
+
+    # Vérifier que les mots de passe correspondent
+    if password_data.nouveau_mot_de_passe != password_data.confirmation_mot_de_passe:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Le nouveau mot de passe et la confirmation ne correspondent pas.",
+        )
+
+    # Vérifier que le nouveau mot de passe est différent de l'ancien
+    if password_data.mot_de_passe_actuel == password_data.nouveau_mot_de_passe:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Le nouveau mot de passe doit être différent de l'ancien.",
+        )
+
+    # Vérifier l'ancien mot de passe
+    from ..core.security import verifier_mot_de_passe, get_password_hash
+
+    if not verifier_mot_de_passe(
+        password_data.mot_de_passe_actuel, current_user.mot_de_passe_hash
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Le mot de passe actuel est incorrect.",
+        )
+
+    # Hasher et sauvegarder le nouveau mot de passe
+    current_user.mot_de_passe_hash = get_password_hash(
+        password_data.nouveau_mot_de_passe
+    )
+    current_user.date_mise_a_jour = datetime.now(timezone.utc)
+
+    # Log audit
+    await log_audit(
+        db=db,
+        acteur=current_user,
+        superadmin=superadmin,
+        action=ActionAuditEnum.TEAM_MEMBER_UPDATED,
+        request=request,
+        cible_type="superadmin",
+        cible_id=superadmin.id,
+        cible_nom=current_user.nom_complet or current_user.email,
+        details={"action": "changement_mot_de_passe"},
+        criticite=CriticiteAuditEnum.WARNING,
+    )
+
+    await db.commit()
+
+    logger.info(f"SuperAdmin {current_user.email} a changé son mot de passe")
+
+    return ChangePasswordResponse(
+        success=True,
+        message="Mot de passe modifié avec succès. Utilisez votre nouveau mot de passe lors de la prochaine connexion.",
+    )
+
+
+# =============================================================================
 # ENDPOINTS - Suppression d'École (Soft-Delete)
 # =============================================================================
 
@@ -3661,4 +3771,251 @@ async def get_ecole_stats(
         paiements_total=float(total_paiements),
         dernier_paiement=dernier_paiement,
         devise="USD",
+    )
+
+
+# =============================================================================
+# ENDPOINTS - Promotion Essai Gratuit
+# =============================================================================
+
+
+@router.post(
+    "/promotions/essai-gratuit",
+    response_model=PromotionEssaiGratuitResponse,
+    summary="Accorder un essai gratuit à une ou plusieurs écoles",
+    description="""
+    Attribue un essai gratuit à une ou plusieurs écoles pour une durée définie.
+
+    **RÉSERVÉ AUX NIVEAUX MASTER ET CTO UNIQUEMENT.**
+
+    **Actions automatiques** :
+    1. Création ou mise à jour de l'abonnement vers statut ESSAI
+    2. Montant à 0 USD (accès gratuit)
+    3. Sauvegarde de l'ancien abonnement dans la note interne
+    4. Notification optionnelle aux écoles (email/WhatsApp)
+    5. Log dans AuditLog pour chaque école
+
+    **Exemples d'utilisation** :
+    - Promotion rentrée scolaire : 30 jours gratuits pour 10 écoles
+    - Essai individuel : 14 jours pour une école hésitante
+    - Accès gratuit étendu : 90 jours pour un partenaire
+    """,
+)
+async def accorder_essai_gratuit(
+    promo_data: PromotionEssaiGratuitRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
+):
+    """Accorde un essai gratuit à une ou plusieurs écoles."""
+
+    # Vérifier les permissions (MASTER, CTO uniquement)
+    superadmin = await verify_superadmin_level(
+        db,
+        current_user,
+        [SuperAdminLevelEnum.MASTER, SuperAdminLevelEnum.CTO],
+    )
+
+    from datetime import date as date_type
+
+    today = date_type.today()
+    date_fin_essai = today + timedelta(days=promo_data.duree_jours)
+    resultats = []
+    ecoles_traitees = 0
+    ecoles_echouees = 0
+
+    for ecole_id in promo_data.ecole_ids:
+        try:
+            # Récupérer l'école
+            result = await db.execute(
+                select(Ecole)
+                .where(Ecole.id == ecole_id)
+                .options(selectinload(Ecole.abonnements))
+            )
+            ecole = result.scalar_one_or_none()
+
+            if not ecole:
+                ecoles_echouees += 1
+                resultats.append(
+                    PromotionEcoleResultat(
+                        ecole_id=ecole_id,
+                        ecole_nom="Inconnue",
+                        success=False,
+                        message=f"École avec ID {ecole_id} non trouvée",
+                    )
+                )
+                continue
+
+            if ecole.statut == StatutEcoleEnum.SUPPRIME:
+                ecoles_echouees += 1
+                resultats.append(
+                    PromotionEcoleResultat(
+                        ecole_id=ecole_id,
+                        ecole_nom=ecole.nom,
+                        success=False,
+                        message="École supprimée, impossible d'accorder un essai",
+                    )
+                )
+                continue
+
+            # Chercher l'abonnement existant (actif ou essai)
+            abonnement_existant = None
+            for abo in ecole.abonnements:
+                if abo.statut in [
+                    StatutAbonnementEnum.ACTIF,
+                    StatutAbonnementEnum.ESSAI,
+                    StatutAbonnementEnum.LIMITE,
+                    StatutAbonnementEnum.EXPIRE,
+                ]:
+                    abonnement_existant = abo
+                    break
+
+            # Sauvegarder l'état précédent dans la note interne
+            note_promo = (
+                f"PROMOTION ESSAI GRATUIT - {promo_data.raison}\n"
+                f"Durée : {promo_data.duree_jours} jours ({today} au {date_fin_essai})\n"
+                f"Pack offert : {promo_data.pack.value}\n"
+                f"Accordé par : {current_user.email}\n"
+            )
+
+            if abonnement_existant:
+                # Sauvegarder l'ancien état
+                note_promo += (
+                    f"--- Ancien abonnement ---\n"
+                    f"Pack précédent : {abonnement_existant.pack.value}\n"
+                    f"Statut précédent : {abonnement_existant.statut.value}\n"
+                    f"Montant précédent : {abonnement_existant.montant_mensuel_usd} USD\n"
+                    f"Date fin précédente : {abonnement_existant.date_fin}\n"
+                )
+
+                # Mettre à jour l'abonnement existant
+                abonnement_existant.pack = PackAbonnementEnum(promo_data.pack.value)
+                abonnement_existant.statut = StatutAbonnementEnum.ESSAI
+                abonnement_existant.montant_mensuel_usd = 0.0
+                abonnement_existant.date_debut = today
+                abonnement_existant.date_fin = date_fin_essai
+                abonnement_existant.note_interne = note_promo
+            else:
+                # Créer un nouvel abonnement
+                nouvel_abonnement = Abonnement(
+                    ecole_id=ecole.id,
+                    pack=PackAbonnementEnum(promo_data.pack.value),
+                    statut=StatutAbonnementEnum.ESSAI,
+                    montant_mensuel_usd=0.0,
+                    date_debut=today,
+                    date_fin=date_fin_essai,
+                    note_interne=note_promo,
+                )
+                db.add(nouvel_abonnement)
+
+            # Activer l'école si elle est en attente
+            if ecole.statut == StatutEcoleEnum.EN_ATTENTE:
+                ecole.statut = StatutEcoleEnum.ACTIF
+                ecole.date_activation = datetime.now(timezone.utc)
+
+            # Log audit
+            await log_audit(
+                db=db,
+                acteur=current_user,
+                superadmin=superadmin,
+                action=ActionAuditEnum.PROMOTION_ESSAI_GRATUIT,
+                request=request,
+                cible_type="ecole",
+                cible_id=ecole.id,
+                cible_nom=ecole.nom,
+                details={
+                    "duree_jours": promo_data.duree_jours,
+                    "pack": promo_data.pack.value,
+                    "raison": promo_data.raison,
+                    "date_debut": str(today),
+                    "date_fin": str(date_fin_essai),
+                },
+                criticite=CriticiteAuditEnum.INFO,
+            )
+
+            ecoles_traitees += 1
+            resultats.append(
+                PromotionEcoleResultat(
+                    ecole_id=ecole.id,
+                    ecole_nom=ecole.nom,
+                    success=True,
+                    message=f"Essai gratuit de {promo_data.duree_jours} jours accordé",
+                    date_debut=today,
+                    date_fin=date_fin_essai,
+                    pack=promo_data.pack.value,
+                )
+            )
+
+            logger.info(
+                f"Essai gratuit accordé à {ecole.nom} (ID: {ecole.id}) "
+                f"pour {promo_data.duree_jours} jours - Pack {promo_data.pack.value}"
+            )
+
+        except Exception as e:
+            ecoles_echouees += 1
+            resultats.append(
+                PromotionEcoleResultat(
+                    ecole_id=ecole_id,
+                    ecole_nom="Erreur",
+                    success=False,
+                    message=f"Erreur lors du traitement : {str(e)}",
+                )
+            )
+            logger.error(f"Erreur promotion essai gratuit école {ecole_id}: {e}")
+
+    # Commit global
+    await db.commit()
+
+    # Notification aux écoles (optionnel)
+    if promo_data.notifier_ecoles and ecoles_traitees > 0:
+        for resultat in resultats:
+            if resultat.success:
+                try:
+                    # Récupérer l'école pour les infos de contact
+                    ecole_result = await db.execute(
+                        select(Ecole)
+                        .where(Ecole.id == resultat.ecole_id)
+                        .options(selectinload(Ecole.admin))
+                    )
+                    ecole = ecole_result.scalar_one_or_none()
+                    if ecole and ecole.admin:
+                        from ..services.notifications import notification_service
+
+                        await notification_service.send_notification(
+                            phone=ecole.admin.numero_telephone,
+                            email=ecole.admin.email,
+                            subject=f"Taasisi - Essai gratuit de {promo_data.duree_jours} jours activé !",
+                            message=(
+                                f"Félicitations ! Votre école {ecole.nom} bénéficie d'un "
+                                f"essai gratuit du pack {promo_data.pack.value.upper()} "
+                                f"pendant {promo_data.duree_jours} jours. "
+                                f"Profitez de toutes les fonctionnalités jusqu'au {resultat.date_fin} !"
+                            ),
+                        )
+                except Exception as e:
+                    logger.warning(
+                        f"Impossible de notifier l'école {resultat.ecole_id}: {e}"
+                    )
+
+    # Message récapitulatif
+    if ecoles_echouees == 0:
+        message = (
+            f"Essai gratuit de {promo_data.duree_jours} jours (pack {promo_data.pack.value}) "
+            f"accordé avec succès à {ecoles_traitees} école(s)."
+        )
+    else:
+        message = (
+            f"{ecoles_traitees} école(s) traitée(s), {ecoles_echouees} échec(s). "
+            f"Consultez les résultats détaillés."
+        )
+
+    return PromotionEssaiGratuitResponse(
+        success=ecoles_echouees == 0,
+        total_ecoles=len(promo_data.ecole_ids),
+        ecoles_traitees=ecoles_traitees,
+        ecoles_echouees=ecoles_echouees,
+        raison=promo_data.raison,
+        duree_jours=promo_data.duree_jours,
+        resultats=resultats,
+        message=message,
     )
