@@ -255,9 +255,9 @@ async def get_user_me(
 @router.get("/{user_id}", response_model=SchemaUtilisateur)
 @measure_execution_time(operation_name="get_user_endpoint", log_level="INFO")
 async def get_user(
-    user_id: Annotated[int, Path(..., gt=0)],
-    db: Annotated[AsyncSession, Depends(get_db)],
-    current_user: Annotated[Utilisateur, Depends(get_current_user)],
+    user_id: int = Path(..., gt=0),
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
 ) -> Utilisateur:
     """Récupère un utilisateur par son ID avec vérification des permissions."""
     user_to_get = await db.get(
@@ -307,9 +307,9 @@ async def _check_update_permissions(
 @measure_execution_time(operation_name="update_user_endpoint", log_level="INFO")
 async def update_user(
     user_data: UtilisateurMiseAJour,
-    user_id: Annotated[int, Path(..., gt=0)],
-    db: Annotated[AsyncSession, Depends(get_db)],
-    current_user: Annotated[Utilisateur, Depends(get_current_user)],
+    user_id: int = Path(..., gt=0),
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
 ) -> Utilisateur:
     """Met à jour les informations d'un utilisateur."""
     async with db.begin():
@@ -356,9 +356,9 @@ async def update_user(
 @router.delete("/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
 @measure_execution_time(operation_name="delete_user_endpoint", log_level="INFO")
 async def delete_user(
-    user_id: Annotated[int, Path(..., gt=0)],
-    db: Annotated[AsyncSession, Depends(get_db)],
-    current_user: Annotated[Utilisateur, Depends(get_current_user)],
+    user_id: int = Path(..., gt=0),
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(get_current_user),
 ) -> Response:
     """Supprime (soft delete) un utilisateur."""
     async with db.begin():
@@ -385,9 +385,9 @@ async def delete_user(
 @measure_execution_time(operation_name="update_user_roles_endpoint", log_level="INFO")
 async def update_user_roles(
     role_data: MiseAJourRoleUtilisateur,
-    user_id: Annotated[int, Path(..., gt=0)],
-    db: Annotated[AsyncSession, Depends(get_db)],
-    current_user: Annotated[Utilisateur, Depends(check_admin_access)],
+    user_id: int = Path(..., gt=0),
+    db: AsyncSession = Depends(get_db),
+    current_user: Utilisateur = Depends(check_admin_access),
 ) -> Utilisateur:
     """Met à jour les rôles d'un utilisateur (Super Administrateur uniquement)."""
     # 1. Vérification des permissions (Super Administrateur uniquement)
